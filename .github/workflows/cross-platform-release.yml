@@ -7,6 +7,10 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  workflow_run:
+    workflows: ["Tests"]
+    types: [completed]
+    branches: [android]
 
 permissions:
   contents: read
@@ -17,6 +21,7 @@ concurrency:
 
 jobs:
   test:
+    if: ${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'android' && github.event.workflow_run.head_repository.full_name == github.repository) }}
     name: Tests / ${{ matrix.os }} / Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -259,7 +264,7 @@ jobs:
       - name: Check out Android development branch
         uses: actions/checkout@v7
         with:
-          ref: android
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || 'android' }}
           path: android-source
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -301,7 +306,7 @@ jobs:
 
   draft-release:
     needs: [test, build, android]
-    if: ${{ needs.test.result == 'success' && needs.build.result == 'success' && needs.android.result == 'success' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    if: ${{ needs.test.result == 'success' && needs.build.result == 'success' && needs.android.result == 'success' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'android' && github.event.workflow_run.head_repository.full_name == github.repository)) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

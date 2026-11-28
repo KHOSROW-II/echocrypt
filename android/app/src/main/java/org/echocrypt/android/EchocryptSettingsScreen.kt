@@ -92,10 +92,10 @@ fun EchocryptSettingsScreen(settings: EchocryptSettings, logDirectoryPath: Strin
         }
         SettingsCard("Open Broadcast") {
             SettingsChoice("Broadcast modem baud rate", symbolRateLabel(settings.broadcastSymbolRate),
-                symbolRateOptions()) {
+                broadcastSymbolRateOptions()) {
                 onChange(settings.copy(broadcastSymbolRate = it))
             }
-            Text("The desktop Broadcast file profile defaults to 800 baud. Match the peer's transmit profile; Android receive scans all supported ECF3 rates.",
+            Text("Desktop ECBR v1/v2 compatible. Files up to 32 MiB use 512-byte chunks, SHA-256 validation and automatic selective retry. File transfers support 100/200/400/800 baud.",
                 color = Color(0xFF8995A7), fontSize = 10.sp, lineHeight = 15.sp)
             SettingsValue("Frequency hopping", "Not yet implemented in this Android waveform path")
             SettingsValue("Ultrasonic mode", "Not yet implemented in this Android waveform path")
@@ -202,3 +202,10 @@ private fun symbolRateLabel(rate: Int): String = when (rate) {
     1_500 -> "1,500 baud · emergency profile"
     else -> "$rate baud"
 }
+
+private fun broadcastSymbolRateOptions(): List<Pair<String, Int>> = listOf(
+    "100 baud · robust" to 100,
+    "200 baud · legacy baseline" to 200,
+    "400 baud · balanced" to 400,
+    "800 baud · fast" to 800
+)

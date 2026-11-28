@@ -90,7 +90,8 @@ fun EchocryptAppShell(
     broadcastError: String?,
     onJoinBroadcast: () -> Unit,
     onLeaveBroadcast: () -> Unit,
-    onSendBroadcast: (String) -> Unit
+    onSendBroadcast: (String) -> Unit,
+    onChooseBroadcastFile: () -> Unit
 ) {
     var selected by remember { mutableStateOf(AppSection.OVERVIEW) }
     LaunchedEffect(directEstablished) { if (directEstablished) selected = AppSection.DIRECT }
@@ -167,6 +168,7 @@ fun EchocryptAppShell(
                         onJoin = onJoinBroadcast,
                         onLeave = onLeaveBroadcast,
                         onSend = onSendBroadcast,
+                        onSendFile = onChooseBroadcastFile,
                         onOpenAudio = { selected = AppSection.AUDIO }
                     )
                     AppSection.FILES -> FilesScreen(

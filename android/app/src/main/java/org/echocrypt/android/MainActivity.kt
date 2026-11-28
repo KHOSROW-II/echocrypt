@@ -134,7 +134,16 @@ class MainActivity : ComponentActivity() {
             onStateChanged = { value -> runOnUiThread {
                 broadcastStatus = value
                 broadcastJoined = value.startsWith("JOINED")
-            } }
+            } },
+            onFileReceived = { file ->
+                runOnUiThread {
+                    lastReceivedFile = file
+                    addBroadcastMessage("File received: " + file.name + " · " + file.length() + " bytes")
+                    broadcastStatus = "RECEIVED · " + file.name + " · SHA-256 verified"
+                }
+            },
+            onFileProgress = { value -> runOnUiThread { broadcastStatus = value } },
+            fileStorageDirectory = File(filesDir, "broadcast")
         )
         reliabilityHandler.postDelayed(reliabilityTicker, 1_000L)
 
@@ -216,6 +225,52 @@ class MainActivity : ComponentActivity() {
                         } catch (e: Exception) {
                             AppEventLog.record("FILE_PICKER_OR_TX_ERROR", e.message ?: e.javaClass.simpleName)
                             runOnUiThread { directError = e.message ?: "Could not start file transfer" }
+                        } finally {
+                            staged?.delete()
+                        }
+                    }
+                }
+            }
+
+            val broadcastFilePicker = rememberLauncherForActivityResult(
+                ActivityResultContracts.OpenDocument()
+            ) { uri: Uri? ->
+                if (uri != null) {
+                    broadcastError = null
+                    executor.execute {
+                        var staged: File? = null
+                        try {
+                            val displayName = contentResolver.query(
+                                uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null
+                            )?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                                ?: "broadcast-file"
+                            staged = File(cacheDir, "broadcast-outgoing-${System.nanoTime()}.bin")
+                            contentResolver.openInputStream(uri).use { input ->
+                                requireNotNull(input) { "Cannot open selected Broadcast file" }
+                                FileOutputStream(staged).use { output ->
+                                    val buffer = ByteArray(32 * 1024)
+                                    var total = 0L
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read < 0) break
+                                        total += read
+                                        require(total <= org.echocrypt.android.protocol.NativeBroadcastCodec.MAX_FILE_BYTES.toLong()) {
+                                            "Broadcast file exceeds the 32 MiB protocol limit"
+                                        }
+                                        output.write(buffer, 0, read)
+                                    }
+                                }
+                            }
+                            val packetCount = broadcastTransport.sendFile(staged, displayName)
+                            runOnUiThread {
+                                addBroadcastMessage("Me: File queued · " + displayName + " · " + packetCount + " frames")
+                            }
+                        } catch (failure: Exception) {
+                            AppEventLog.record("BROADCAST_FILE_PICKER_OR_TX_ERROR",
+                                failure.message ?: failure.javaClass.simpleName)
+                            runOnUiThread {
+                                broadcastError = failure.message ?: "Could not start Broadcast file transfer"
+                            }
                         } finally {
                             staged?.delete()
                         }
@@ -592,6 +647,9 @@ class MainActivity : ComponentActivity() {
                                 runOnUiThread { broadcastError = failure.message ?: "Broadcast send failed" }
                             }
                         }
+                    },
+                    onChooseBroadcastFile = {
+                        broadcastFilePicker.launch(arrayOf("*/*"))
                     },
                 )
             }

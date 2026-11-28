@@ -54,7 +54,7 @@ internal class NativeBroadcastCodec(senderId: ByteArray? = null) {
         const val CRC_BYTES = 4
         const val MAX_FRAGMENT_PAYLOAD = MAX_PACKET_BYTES - HEADER_BYTES - TAG_BYTES - CRC_BYTES
         const val MAX_FRAGMENTS = 128
-        const val MAX_FILE_BYTES = 64 * 1024 * 1024
+        const val MAX_FILE_BYTES = FILE_CHUNK_BYTES * 65_535
         const val FILE_CHUNK_BYTES = 512
         const val KIND_TEXT = 1
         const val KIND_FILE_META = 2
@@ -243,6 +243,9 @@ internal class NativeBroadcastCodec(senderId: ByteArray? = null) {
             val second = packet.copyOfRange(secondStart, secondStart + FRAGMENT_BYTES)
             val firstDescriptor = parseDescriptor(first)
             val secondDescriptor = parseDescriptor(second)
+            require(firstDescriptor == null || secondDescriptor == null || firstDescriptor == secondDescriptor) {
+                "Duplicated ECFH descriptors disagree"
+            }
             descriptor = firstDescriptor ?: secondDescriptor
                 ?: throw IllegalArgumentException("Both Broadcast ECFH descriptors are invalid")
             require(descriptor.index == index && descriptor.count == count &&

@@ -35,7 +35,8 @@ import androidx.compose.ui.unit.sp
 fun MessengerPanel(
     title: String, status: String, messages: List<String>, error: String?,
     publicRoom: Boolean, inputEnabled: Boolean, exitLabel: String,
-    onExit: () -> Unit, onSend: (String) -> Unit
+    onExit: () -> Unit, onSend: (String) -> Unit,
+    onAttachFile: (() -> Unit)? = null
 ) {
     var draft by remember { mutableStateOf("") }
     val scroll = rememberScrollState()
@@ -103,6 +104,10 @@ fun MessengerPanel(
             Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.Bottom
         ) {
+            if (publicRoom && onAttachFile != null) {
+                OutlinedButton(onClick = onAttachFile, enabled = inputEnabled,
+                    modifier = Modifier.height(54.dp)) { Text("File") }
+            }
             OutlinedTextField(value = draft, onValueChange = { draft = it }, enabled = inputEnabled,
                 modifier = Modifier.weight(1f), label = { Text("Message") }, maxLines = 4)
             Button(onClick = {
@@ -119,11 +124,11 @@ fun MessengerPanel(
 fun BroadcastRoomScreen(
     joined: Boolean, audioReady: Boolean, messages: List<String>,
     status: String, error: String?, onJoin: () -> Unit, onLeave: () -> Unit,
-    onSend: (String) -> Unit, onOpenAudio: () -> Unit
+    onSend: (String) -> Unit, onSendFile: () -> Unit, onOpenAudio: () -> Unit
 ) {
     if (joined) {
         MessengerPanel("Open Broadcast room", status, messages, error, true, audioReady,
-            "Leave", onLeave, onSend)
+            "Leave", onLeave, onSend, onAttachFile = onSendFile)
     } else {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)) {

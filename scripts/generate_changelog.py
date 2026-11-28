@@ -102,9 +102,11 @@ def render_extension_downloads(
         ("edge", "Microsoft Edge"),
         ("firefox", "Mozilla Firefox"),
     ):
-        filename = f"echocrypt-{browser}.zip"
+        suffix = "xpi" if browser == "firefox" else "zip"
+        filename = f"echocrypt-{browser}.{suffix}"
+        link_label = "Download XPI" if browser == "firefox" else "Download ZIP"
         rows.append(
-            f"| {label} | [Download ZIP]({_download_url(repository, tag, filename, asset_urls)}) |"
+            f"| {label} | [{link_label}]({_download_url(repository, tag, filename, asset_urls)}) |"
         )
     return "\n".join(rows)
 
@@ -131,7 +133,7 @@ def render_release_notes(
         "",
         "## Browser extensions",
         "",
-        "The browser add-ons are also available as separate ZIP downloads. Extract the selected archive, then load the included echocrypt/ directory using your browser's extension developer tools. Firefox temporary installation is available through about:debugging, This Firefox, Load Temporary Add-on.",
+        "Chrome and Edge packages are ZIP archives with manifest.json at the archive root; extract them and use the browser's Load unpacked command. Firefox is distributed as an unsigned XPI and can only be loaded temporarily through about:debugging, This Firefox, Load Temporary Add-on. Permanent Firefox installation requires Mozilla signing or publication through AMO.",
         "",
         render_extension_downloads(repository, tag, asset_urls),
         "",

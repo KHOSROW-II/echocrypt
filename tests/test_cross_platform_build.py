@@ -24,7 +24,7 @@ class PlatformBuildTests(unittest.TestCase):
                 path = build(browser, Path(temp))
                 with zipfile.ZipFile(path) as archive:
                     self.assertIsNone(archive.testzip())
-                    manifest = json.loads(archive.read("echocrypt/manifest.json"))
+                    manifest = json.loads(archive.read("manifest.json"))
                     if browser == "firefox":
                         self.assertIn("gecko", manifest["browser_specific_settings"])
                     else:

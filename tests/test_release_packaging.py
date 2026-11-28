@@ -43,8 +43,9 @@ def complete_release_tree(root: Path) -> list[Path]:
     artifacts.append(android_apk)
     for browser in ("chrome", "edge", "firefox"):
         extension_dir = root / f"echocrypt-{browser}"
-        extension = extension_dir / f"echocrypt-{browser}.zip"
-        make_archive(extension, "echocrypt/manifest.json")
+        suffix = "xpi" if browser == "firefox" else "zip"
+        extension = extension_dir / f"echocrypt-{browser}.{suffix}"
+        make_archive(extension, "manifest.json")
         artifacts.append(extension)
     (root / "RELEASE_NOTES.md").write_text("draft notes", encoding="utf-8")
     create_checksum_manifest(root)
@@ -129,7 +130,7 @@ def test_release_validation_requires_exact_six_architectures_and_installers(tmp_
     assert len(assets) == 20
     assert {item.name for item in assets} == set(expected_release_asset_names())
     assert "echocrypt-android.apk" in {item.name for item in assets}
-    assert {"echocrypt-chrome.zip", "echocrypt-edge.zip", "echocrypt-firefox.zip"} <= {
+    assert {"echocrypt-chrome.zip", "echocrypt-edge.zip", "echocrypt-firefox.xpi"} <= {
         item.name for item in assets
     }
 
@@ -260,8 +261,8 @@ def test_release_downloads_use_actual_github_asset_urls(tmp_path: Path) -> None:
             "browser_download_url": "https://github.com/KHOSROW-II/echocrypt/releases/download/untagged-a1b2c3d4/echocrypt-edge.zip",
         },
         {
-            "name": "echocrypt-firefox.zip",
-            "browser_download_url": "https://github.com/KHOSROW-II/echocrypt/releases/download/untagged-a1b2c3d4/echocrypt-firefox.zip",
+            "name": "echocrypt-firefox.xpi",
+            "browser_download_url": "https://github.com/KHOSROW-II/echocrypt/releases/download/untagged-a1b2c3d4/echocrypt-firefox.xpi",
         },
         {
             "name": "SHA256SUMS",

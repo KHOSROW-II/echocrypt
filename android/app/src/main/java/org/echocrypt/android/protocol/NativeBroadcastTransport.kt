@@ -6,6 +6,7 @@ import java.util.ArrayDeque
 /** Open no-handshake acoustic room; packets use desktop ECBR v1 text framing. */
 class NativeBroadcastTransport(
     private val enqueueAudio: (FloatArray, () -> Unit) -> Boolean,
+    private val symbolRateProvider: () -> Int = { 800 },
     private val onTextReceived: (sender: String, text: String) -> Unit,
     private val onError: (String) -> Unit,
     private val onStateChanged: (String) -> Unit
@@ -87,7 +88,7 @@ class NativeBroadcastTransport(
     private fun pump() {
         if (!isJoined || playbackInFlight || pendingPackets.isEmpty()) return
         val packet = pendingPackets.peekFirst()
-        val frame = try { NativeModem.encode(packet) } catch (failure: Exception) {
+        val frame = try { NativeModem.encode(packet, symbolRateProvider()) } catch (failure: Exception) {
             pendingPackets.removeFirst()
             pendingBytes -= packet.size
             AppEventLog.record("BROADCAST_ENCODE_FAILURE", failure.message ?: failure.javaClass.simpleName)

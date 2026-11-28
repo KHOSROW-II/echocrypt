@@ -125,6 +125,7 @@ class MainActivity : ComponentActivity() {
         )
         broadcastTransport = NativeBroadcastTransport(
             enqueueAudio = { samples, onPlayed -> duplexSession?.enqueuePlayback(samples, onPlayed) == true },
+            symbolRateProvider = { settingsStore.load().broadcastSymbolRate },
             onTextReceived = { sender, text -> runOnUiThread { addBroadcastMessage(sender + ": " + text) } },
             onError = { value ->
                 AppEventLog.record("BROADCAST_ERROR", value)

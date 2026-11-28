@@ -176,4 +176,32 @@ class NativeModemTest {
         assertEquals(1, completed.size)
         assertTrue(completed.single().payload.contentEquals(payload))
     }
+    @Test
+    fun encoderAndDecoderRoundTripEverySupportedSymbolRate() {
+        val payload = "ECHOCRYPT baud-rate matrix".toByteArray(Charsets.UTF_8)
+        for (rate in listOf(100, 200, 400, 800, 1_200, 1_500)) {
+            val frame = NativeModem.encode(payload, rate)
+            assertTrue(
+                "payload decode failed at $rate baud",
+                NativeDemodulator.decodeAligned(frame.samples, symbolRate = rate).contentEquals(payload)
+            )
+            assertEquals(48_000 / rate, frame.samples.size / frame.symbolCount)
+        }
+    }
+
+    @Test
+    fun streamReceiverAutoDetectsFastAndLegacyBaudRates() {
+        val payload = "AUTO RATE ACQUISITION".toByteArray(Charsets.UTF_8)
+        for (rate in listOf(200, 400, 800, 1_200, 1_500)) {
+            val frame = NativeModem.encode(payload, rate)
+            val prefix = FloatArray(19) { 0f }
+            val receiver = org.echocrypt.android.protocol.NativeStreamReceiver(candidateStride = 8)
+            val decoded = receiver.push(prefix + frame.samples).single()
+            assertTrue("payload mismatch at $rate baud", decoded.payload.contentEquals(payload))
+            assertEquals(rate, decoded.symbolRate)
+            assertEquals(19L, decoded.startOffsetSamples)
+        }
+    }
+
 }
+

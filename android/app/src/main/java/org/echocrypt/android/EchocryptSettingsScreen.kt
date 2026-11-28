@@ -71,6 +71,10 @@ fun EchocryptSettingsScreen(settings: EchocryptSettings, logDirectoryPath: Strin
             }
         }
         SettingsCard("Direct encrypted transport") {
+            SettingsChoice("Direct modem baud rate", symbolRateLabel(settings.directSymbolRate),
+                symbolRateOptions()) {
+                onChange(settings.copy(directSymbolRate = it))
+            }
             SettingsChoice("ECP1 padding block",
                 if (settings.directPaddingBlock == 0) "Disabled" else settings.directPaddingBlock.toString() + " bytes",
                 listOf("Disabled" to 0, "32 bytes" to 32, "64 bytes" to 64,
@@ -79,11 +83,23 @@ fun EchocryptSettingsScreen(settings: EchocryptSettings, logDirectoryPath: Strin
             }
             Text("Both peers must use the same padding setting. Changing it only affects a new handshake.",
                 color = Color(0xFFFFC56A), fontSize = 10.sp, lineHeight = 15.sp)
-            SettingsValue("ECF3 modem", "200 baud · fixed in this Android modem")
+            SettingsValue("ECF3 supported rates", "100 / 200 / 400 / 800 / 1,200 / 1,500 baud")
+            SettingsValue("Current Direct transmit rate", settings.directSymbolRate.toString() + " baud")
             SettingsValue("MARK / SPACE tones", "1,800 / 2,400 Hz")
             SettingsValue("Frequency hopping", "Unavailable in this native waveform path")
             SettingsValue("Ultrasonic mode", "Unavailable in this native waveform path")
             SettingsValue("Acoustic workers", "1 · concurrent playback is not enabled")
+        }
+        SettingsCard("Open Broadcast") {
+            SettingsChoice("Broadcast modem baud rate", symbolRateLabel(settings.broadcastSymbolRate),
+                symbolRateOptions()) {
+                onChange(settings.copy(broadcastSymbolRate = it))
+            }
+            Text("The desktop Broadcast file profile defaults to 800 baud. Match the peer's transmit profile; Android receive scans all supported ECF3 rates.",
+                color = Color(0xFF8995A7), fontSize = 10.sp, lineHeight = 15.sp)
+            SettingsValue("Frequency hopping", "Not yet implemented in this Android waveform path")
+            SettingsValue("Ultrasonic mode", "Not yet implemented in this Android waveform path")
+            SettingsValue("Multi-worker transmit", "Not yet implemented in this Android waveform path")
         }
         SettingsCard("File transfer") {
             SettingsValue("Maximum file size", "10 MiB")
@@ -167,3 +183,22 @@ private fun SettingsValue(label: String, value: String) {
 
 private fun outputRateLabel(rate: Int): String =
     if (rate == 0) "Automatic · 48 kHz first" else "%,d Hz".format(rate)
+
+private fun symbolRateOptions(): List<Pair<String, Int>> = listOf(
+    "100 baud · robust" to 100,
+    "200 baud · legacy baseline" to 200,
+    "400 baud · balanced" to 400,
+    "800 baud · fast" to 800,
+    "1,200 baud · voice profile" to 1_200,
+    "1,500 baud · emergency profile" to 1_500
+)
+
+private fun symbolRateLabel(rate: Int): String = when (rate) {
+    100 -> "100 baud · robust"
+    200 -> "200 baud · legacy baseline"
+    400 -> "400 baud · balanced"
+    800 -> "800 baud · fast"
+    1_200 -> "1,200 baud · voice profile"
+    1_500 -> "1,500 baud · emergency profile"
+    else -> "$rate baud"
+}

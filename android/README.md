@@ -7,7 +7,7 @@ Standalone native Android client. No Termux, terminal emulator, Python runtime, 
 - Kotlin + Jetpack Compose application shell.
 - Runtime microphone permission and native 48 kHz mono PCM capture through `AudioRecord`.
 - Native `AudioTrack` playback and full-duplex capture/playback session.
-- Native ECF3 BFSK transmit encoder and receive decoder ported to Kotlin:
+- Native ECF3 BFSK transmit encoder and receive decoder ported to Kotlin, with configurable 100 / 200 / 400 / 800 / 1,200 / 1,500 baud transmit profiles and sync-based multi-rate receive acquisition:
   - protected 11-byte header with duplicated Hamming(15,11) coding and header CRC;
   - terminated rate-1/2 convolutional payload FEC (K=7, polynomials `0x79` and `0x5B`);
   - depth-8 inner and depth-16 outer interleavers;
@@ -36,7 +36,7 @@ Limits: one pending outgoing transfer per trusted peer, up to two active incomin
 
 ## Reliability and limits
 
-- The modem profile currently used by Direct is 200 baud, and the reliable packet layer uses stop-and-wait ARQ. File transfer is therefore intentionally conservative and can be very slow, especially for multi-megabyte files.
+- Direct and Broadcast transmit rates are configurable independently. Both peers must use matching Direct custom-profile settings; the receiver scans supported ECF3 rates. The reliable Direct packet layer still uses stop-and-wait ARQ, so file transfer can remain slow, especially for multi-megabyte files.
 - A transport ACK means a reliable message was received by the remote protocol layer; it does **not** mean the file has been committed. The sender reports success only after the receiver's authenticated `COMPLETE` response.
 - A transfer can resume after a process restart or link interruption, provided both devices retain their app-private storage and reconnect to the same trusted peer.
 - Reconnection is not an automatic background radio/network reconnect: the user must bring Direct back to an authenticated session with the same peer. Resume negotiation then runs automatically.
@@ -63,7 +63,7 @@ The GitHub Actions Android workflow runs JVM unit tests and assembles a debug AP
 - `audio/DuplexAudioSession.kt`: concurrent capture/playback queues and optional AEC/noise suppression.
 - `protocol/NativeModem.kt`: ECF3 transmit framing and BFSK modulation.
 - `protocol/NativeDemodulator.kt`: ECF3 receive decoder, header validation, FEC and CRC checks.
-- `protocol/NativeStreamReceiver.kt`: incremental PCM scanner and candidate-frame extraction.
+- `protocol/NativeStreamReceiver.kt`: incremental PCM scanner and multi-rate ECF3 sync acquisition for supported baud profiles.
 - `protocol/NativePeerHandshake.kt`: authenticated peer handshake and encrypted session.
 - `protocol/ReliablePacketLayer.kt`: encrypted reliable messages and ACK/retry behavior.
 - `protocol/NativeFileTransfer.kt`: persistent ECT1 file-transfer state machine.

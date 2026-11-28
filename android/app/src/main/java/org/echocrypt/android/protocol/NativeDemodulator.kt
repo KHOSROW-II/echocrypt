@@ -15,7 +15,6 @@ import kotlin.math.sin
  */
 object NativeDemodulator {
     private const val SAMPLE_RATE = 48_000
-    private const val SAMPLES_PER_SYMBOL = 240
     private const val MARK_HZ = 1_800
     private const val SPACE_HZ = 2_400
     private const val MAX_PAYLOAD = 1_024
@@ -27,6 +26,7 @@ object NativeDemodulator {
     private const val CONV_DEPTH = 8
     private const val PAYLOAD_DEPTH = 16
     private const val CONV_K = 7
+    private val SUPPORTED_SYMBOL_RATES = setOf(100, 200, 400, 800, 1_200, 1_500)
     private val POLYS = intArrayOf(0x79, 0x5B)
     private val MAGIC = byteArrayOf(0x45, 0x43, 0x46, 0x33)
     private val SYNC_BITS: List<Int> by lazy {
@@ -35,29 +35,42 @@ object NativeDemodulator {
             .copyOfRange(0, 8)
         bytesToBits(sync)
     }
-    private val MARK_COS = DoubleArray(SAMPLES_PER_SYMBOL) { n ->
-        cos(2.0 * PI * MARK_HZ * n / SAMPLE_RATE)
+    private data class ToneTable(
+        val samplesPerSymbol: Int,
+        val markCos: DoubleArray,
+        val markSin: DoubleArray,
+        val spaceCos: DoubleArray,
+        val spaceSin: DoubleArray
+    )
+    private val toneTables = java.util.concurrent.ConcurrentHashMap<Int, ToneTable>()
+    private fun samplesPerSymbol(symbolRate: Int): Int {
+        require(symbolRate in SUPPORTED_SYMBOL_RATES) { "Unsupported ECF3 symbol rate $symbolRate" }
+        require(SAMPLE_RATE % symbolRate == 0) { "ECF3 symbol rate must divide the 48 kHz sample clock" }
+        return SAMPLE_RATE / symbolRate
     }
-    private val MARK_SIN = DoubleArray(SAMPLES_PER_SYMBOL) { n ->
-        sin(2.0 * PI * MARK_HZ * n / SAMPLE_RATE)
-    }
-    private val SPACE_COS = DoubleArray(SAMPLES_PER_SYMBOL) { n ->
-        cos(2.0 * PI * SPACE_HZ * n / SAMPLE_RATE)
-    }
-    private val SPACE_SIN = DoubleArray(SAMPLES_PER_SYMBOL) { n ->
-        sin(2.0 * PI * SPACE_HZ * n / SAMPLE_RATE)
-    }
+    private fun toneTable(symbolRate: Int): ToneTable =
+        toneTables.computeIfAbsent(symbolRate) { rate ->
+            val count = samplesPerSymbol(rate)
+            ToneTable(
+                count,
+                DoubleArray(count) { n -> cos(2.0 * PI * MARK_HZ * n / SAMPLE_RATE) },
+                DoubleArray(count) { n -> sin(2.0 * PI * MARK_HZ * n / SAMPLE_RATE) },
+                DoubleArray(count) { n -> cos(2.0 * PI * SPACE_HZ * n / SAMPLE_RATE) },
+                DoubleArray(count) { n -> sin(2.0 * PI * SPACE_HZ * n / SAMPLE_RATE) }
+            )
+        }
 
     /**
      * Scores the known 64-symbol ECF3 sync word at an exact sample offset.
      * Positive scores favor the expected BFSK sequence; higher is better.
      */
-    fun syncConfidence(samples: FloatArray, startSample: Int): Double {
+    fun syncConfidence(samples: FloatArray, startSample: Int, symbolRate: Int = 200): Double {
         require(startSample >= 0)
-        require(samples.size - startSample >= SYNC_SYMBOLS * SAMPLES_PER_SYMBOL)
+        val sps = samplesPerSymbol(symbolRate)
+        require(samples.size - startSample >= SYNC_SYMBOLS * sps)
         var score = 0.0
         for (index in 0 until SYNC_SYMBOLS) {
-            val metric = symbolMetric(samples, startSample + index * SAMPLES_PER_SYMBOL)
+            val metric = symbolMetric(samples, startSample + index * sps, symbolRate)
             score += if (SYNC_BITS[index] == 1) metric else -metric
         }
         return score / SYNC_SYMBOLS
@@ -68,18 +81,21 @@ object NativeDemodulator {
      * points per symbol (every fifth PCM sample), reducing correlation work by
      * 5x. This is only a candidate gate; decodeAligned performs the full check.
      */
-    fun fastSyncConfidence(samples: FloatArray, startSample: Int): Double {
+    fun fastSyncConfidence(samples: FloatArray, startSample: Int, symbolRate: Int = 200): Double {
         require(startSample >= 0)
-        require(samples.size - startSample >= SYNC_SYMBOLS * SAMPLES_PER_SYMBOL)
+        val table = toneTable(symbolRate)
+        val sps = table.samplesPerSymbol
+        require(samples.size - startSample >= SYNC_SYMBOLS * sps)
+        val stride = maxOf(1, sps / 48)
         var score = 0.0
         for (index in 0 until SYNC_SYMBOLS) {
-            val offset = startSample + index * SAMPLES_PER_SYMBOL
+            val offset = startSample + index * sps
             var markI = 0.0; var markQ = 0.0
             var spaceI = 0.0; var spaceQ = 0.0
-            for (sample in 0 until SAMPLES_PER_SYMBOL step 5) {
+            for (sample in 0 until sps step stride) {
                 val value = samples[offset + sample].toDouble()
-                markI += value * MARK_COS[sample]; markQ += value * MARK_SIN[sample]
-                spaceI += value * SPACE_COS[sample]; spaceQ += value * SPACE_SIN[sample]
+                markI += value * table.markCos[sample]; markQ += value * table.markSin[sample]
+                spaceI += value * table.spaceCos[sample]; spaceQ += value * table.spaceSin[sample]
             }
             val markEnergy = markI * markI + markQ * markQ
             val spaceEnergy = spaceI * spaceI + spaceQ * spaceQ
@@ -89,71 +105,58 @@ object NativeDemodulator {
         return score / SYNC_SYMBOLS
     }
 
-    data class TimedDecode(val payload: ByteArray, val symbolPeriod: Double, val startSample: Int)
+    data class TimedDecode(val payload: ByteArray, val symbolPeriod: Double, val startSample: Int, val symbolRate: Int)
 
-    /**
-     * Recovers small sample-clock errors by fitting the known sync word, then
-     * linearly resampling the candidate into the protocol's nominal 240-sample
-     * symbol clock. The ECF3 encoder and on-wire format remain unchanged.
-     *
-     * Search range is +/- 5,000 ppm around 48 kHz. This is a sync-acquisition
-     * estimator, not a continuous PLL; large clock errors and time-varying drift
-     * still require a streaming timing loop.
-     */
     fun decodeWithTimingRecovery(
-        samples: FloatArray,
-        candidateStart: Int,
-        searchRadius: Int = 8
+        samples: FloatArray, candidateStart: Int, searchRadius: Int = 8, symbolRate: Int = 200
     ): TimedDecode {
         require(candidateStart >= 0 && candidateStart < samples.size)
+        val table = toneTable(symbolRate)
+        val sps = table.samplesPerSymbol
         val firstStart = maxOf(0, candidateStart - searchRadius)
-        val lastStart = minOf(candidateStart + searchRadius, samples.size - SYNC_SYMBOLS * SAMPLES_PER_SYMBOL)
+        val lastStart = minOf(candidateStart + searchRadius, samples.size - SYNC_SYMBOLS * sps)
         require(lastStart >= firstStart) { "Not enough samples for timing acquisition" }
-
         var bestStart = candidateStart
-        var bestPeriod = SAMPLES_PER_SYMBOL.toDouble()
+        var bestPeriod = sps.toDouble()
         var bestScore = Double.NEGATIVE_INFINITY
-        var period = SAMPLES_PER_SYMBOL - 1.2
-        while (period <= SAMPLES_PER_SYMBOL + 1.2001) {
+        var period = sps - 1.2
+        while (period <= sps + 1.2001) {
             for (start in firstStart..lastStart) {
-                val score = timedSyncConfidence(samples, start, period)
-                if (score > bestScore) {
-                    bestScore = score
-                    bestStart = start
-                    bestPeriod = period
-                }
+                val score = timedSyncConfidence(samples, start, period, symbolRate)
+                if (score > bestScore) { bestScore = score; bestStart = start; bestPeriod = period }
             }
             period += 0.1
         }
-        require(bestScore > 0.12) { "ECF3 sync marker not detected during timing recovery (confidence=$bestScore)" }
-
+        require(bestScore > 0.12) { "ECF3 sync marker not detected during timing recovery (confidence=$bestScore, rate=$symbolRate)" }
         val available = samples.size - bestStart
-        val outputSize = ((available / bestPeriod) * SAMPLES_PER_SYMBOL).toInt()
-        require(outputSize >= (SYNC_SYMBOLS + HEADER_SYMBOLS) * SAMPLES_PER_SYMBOL)
+        val outputSize = ((available / bestPeriod) * sps).toInt()
+        require(outputSize >= (SYNC_SYMBOLS + HEADER_SYMBOLS) * sps)
         val normalized = FloatArray(outputSize) { index ->
-            val sourcePosition = bestStart + index * bestPeriod / SAMPLES_PER_SYMBOL
+            val sourcePosition = bestStart + index * bestPeriod / sps
             val left = sourcePosition.toInt()
             val fraction = sourcePosition - left
             if (left + 1 >= samples.size) samples[samples.lastIndex]
             else (samples[left] * (1.0 - fraction) + samples[left + 1] * fraction).toFloat()
         }
-        return TimedDecode(decodeAligned(normalized), bestPeriod, bestStart)
+        return TimedDecode(decodeAligned(normalized, symbolRate = symbolRate), bestPeriod, bestStart, symbolRate)
     }
 
-    private fun timedSyncConfidence(samples: FloatArray, start: Int, period: Double): Double {
+    private fun timedSyncConfidence(samples: FloatArray, start: Int, period: Double, symbolRate: Int): Double {
+        val table = toneTable(symbolRate)
+        val sps = table.samplesPerSymbol
         var score = 0.0
         for (symbol in 0 until SYNC_SYMBOLS) {
             val base = start + symbol * period
             var markI = 0.0; var markQ = 0.0
             var spaceI = 0.0; var spaceQ = 0.0
-            for (n in 0 until SAMPLES_PER_SYMBOL) {
-                val position = base + n * period / SAMPLES_PER_SYMBOL
+            for (n in 0 until sps) {
+                val position = base + n * period / sps
                 val left = position.toInt()
                 if (left + 1 >= samples.size) return Double.NEGATIVE_INFINITY
                 val fraction = position - left
                 val value = (samples[left] * (1.0 - fraction) + samples[left + 1] * fraction).toDouble()
-                markI += value * MARK_COS[n]; markQ += value * MARK_SIN[n]
-                spaceI += value * SPACE_COS[n]; spaceQ += value * SPACE_SIN[n]
+                markI += value * table.markCos[n]; markQ += value * table.markSin[n]
+                spaceI += value * table.spaceCos[n]; spaceQ += value * table.spaceSin[n]
             }
             val markEnergy = markI * markI + markQ * markQ
             val spaceEnergy = spaceI * spaceI + spaceQ * spaceQ
@@ -163,16 +166,17 @@ object NativeDemodulator {
         return score / SYNC_SYMBOLS
     }
 
-    fun decodeAligned(samples: FloatArray, startSample: Int = 0): ByteArray {
+    fun decodeAligned(samples: FloatArray, startSample: Int = 0, symbolRate: Int = 200): ByteArray {
+        val sps = samplesPerSymbol(symbolRate)
         require(startSample >= 0) { "Frame start must not be negative" }
-        require(samples.size - startSample >= (SYNC_SYMBOLS + HEADER_SYMBOLS) * SAMPLES_PER_SYMBOL) {
+        require(samples.size - startSample >= (SYNC_SYMBOLS + HEADER_SYMBOLS) * sps) {
             "Not enough samples for an ECF3 preamble and protected header"
         }
-        val syncScore = syncConfidence(samples, startSample)
+        val syncScore = syncConfidence(samples, startSample, symbolRate)
         require(syncScore > 0.12) { "ECF3 sync marker not detected (confidence=$syncScore)" }
 
-        val headerStart = startSample + SYNC_SYMBOLS * SAMPLES_PER_SYMBOL
-        val headerLlrs = FloatArray(HEADER_SYMBOLS) { symbolMetric(samples, headerStart + it * SAMPLES_PER_SYMBOL) }
+        val headerStart = startSample + SYNC_SYMBOLS * sps
+        val headerLlrs = FloatArray(HEADER_SYMBOLS) { symbolMetric(samples, headerStart + it * sps, symbolRate) }
         val header = decodeProtectedHeader(headerLlrs)
         val buffer = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN)
         val magic = ByteArray(4).also { buffer.get(it) }
@@ -190,13 +194,13 @@ object NativeDemodulator {
         val decodedBytes = payloadLength + 4
         val steps = decodedBytes * 8 + CONV_K - 1
         val payloadCodeBits = steps * 2
-        val payloadStart = headerStart + HEADER_SYMBOLS * SAMPLES_PER_SYMBOL
-        val requiredEnd = payloadStart + payloadCodeBits * SAMPLES_PER_SYMBOL
+        val payloadStart = headerStart + HEADER_SYMBOLS * sps
+        val requiredEnd = payloadStart + payloadCodeBits * sps
         require(requiredEnd <= samples.size) {
             "Truncated ECF3 payload: need $requiredEnd samples, received ${samples.size}"
         }
         val payloadLlrs = FloatArray(payloadCodeBits) {
-            symbolMetric(samples, payloadStart + it * SAMPLES_PER_SYMBOL)
+            symbolMetric(samples, payloadStart + it * sps, symbolRate)
         }
         val convolutionalLlrs = deinterleave(deinterleave(payloadLlrs, PAYLOAD_DEPTH), CONV_DEPTH)
         val decoded = viterbiDecode(convolutionalLlrs, decodedBytes)
@@ -210,13 +214,14 @@ object NativeDemodulator {
     }
 
     /** Positive values favor mark/bit 1; negative values favor space/bit 0. */
-    private fun symbolMetric(samples: FloatArray, offset: Int): Float {
+    private fun symbolMetric(samples: FloatArray, offset: Int, symbolRate: Int = 200): Float {
+        val table = toneTable(symbolRate)
         var markI = 0.0; var markQ = 0.0
         var spaceI = 0.0; var spaceQ = 0.0
-        for (n in 0 until SAMPLES_PER_SYMBOL) {
+        for (n in 0 until table.samplesPerSymbol) {
             val value = samples[offset + n].toDouble()
-            markI += value * MARK_COS[n]; markQ += value * MARK_SIN[n]
-            spaceI += value * SPACE_COS[n]; spaceQ += value * SPACE_SIN[n]
+            markI += value * table.markCos[n]; markQ += value * table.markSin[n]
+            spaceI += value * table.spaceCos[n]; spaceQ += value * table.spaceSin[n]
         }
         val markEnergy = markI * markI + markQ * markQ
         val spaceEnergy = spaceI * spaceI + spaceQ * spaceQ

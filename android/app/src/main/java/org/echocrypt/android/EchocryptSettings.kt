@@ -9,7 +9,10 @@ data class EchocryptSettings(
     val voiceCommunicationInput: Boolean = true,
     val speakerTestFrequencyHz: Int = 1800,
     val speakerTestDurationMs: Int = 700,
-    /** Must match on both peers. ECF3 waveform rate remains fixed at 200 baud. */
+    /** Must match the desktop/custom peer profile during the Direct handshake. */
+    val directSymbolRate: Int = 800,
+    /** Desktop Broadcast file/profile default. */
+    val broadcastSymbolRate: Int = 800,
     val directPaddingBlock: Int = 0
 ) {
     fun validate(): EchocryptSettings {
@@ -22,6 +25,7 @@ data class EchocryptSettings(
 
     companion object {
         val SUPPORTED_OUTPUT_RATES = setOf(0, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000)
+        val SUPPORTED_SYMBOL_RATES = setOf(100, 200, 400, 800, 1_200, 1_500)
         val ALLOWED_PADDING = setOf(0, 32, 64, 128, 256)
     }
 }
@@ -40,6 +44,8 @@ class EchocryptSettingsStore(context: Context) {
             voiceCommunicationInput = preferences.getBoolean("voice_input", defaults.voiceCommunicationInput),
             speakerTestFrequencyHz = preferences.getInt("test_frequency", defaults.speakerTestFrequencyHz),
             speakerTestDurationMs = preferences.getInt("test_duration", defaults.speakerTestDurationMs),
+            directSymbolRate = preferences.getInt("direct_symbol_rate", defaults.directSymbolRate),
+            broadcastSymbolRate = preferences.getInt("broadcast_symbol_rate", defaults.broadcastSymbolRate),
             directPaddingBlock = preferences.getInt("direct_padding", defaults.directPaddingBlock)
         ).validate()
     }
@@ -53,6 +59,8 @@ class EchocryptSettingsStore(context: Context) {
             .putBoolean("voice_input", value.voiceCommunicationInput)
             .putInt("test_frequency", value.speakerTestFrequencyHz)
             .putInt("test_duration", value.speakerTestDurationMs)
+            .putInt("direct_symbol_rate", value.directSymbolRate)
+            .putInt("broadcast_symbol_rate", value.broadcastSymbolRate)
             .putInt("direct_padding", value.directPaddingBlock)
             .apply()
     }

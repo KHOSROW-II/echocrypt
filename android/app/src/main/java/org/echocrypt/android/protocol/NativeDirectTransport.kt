@@ -31,6 +31,7 @@ class NativeDirectTransport(
     private var fileTransfer: NativeFileTransfer? = null
     private var peerName: String = ""
     private var peerFingerprint: String = ""
+    private var activeSymbolRate: Int = 800
 
     @Synchronized
     fun trustedPeers(): List<TrustedPeersStore.TrustedPeer> = peers.list()
@@ -68,7 +69,7 @@ class NativeDirectTransport(
         val local = vault.load()
         try {
             val profile = NativeSecurityProfile.custom(
-                symbolRate = 200, paddingBlock = settingsProvider().directPaddingBlock,
+                symbolRate = settingsProvider().directSymbolRate, paddingBlock = settingsProvider().directPaddingBlock,
                 frequencyHopping = false, retries = 1
             )
             val direct = NativePeerHandshake(
@@ -76,6 +77,7 @@ class NativeDirectTransport(
                 securityProfile = profile, ultrasonicEnabled = false, maxWorkers = 1
             )
             localIdentity = local
+            activeSymbolRate = profile.symbolRate
             handshake = direct
             this.peerFingerprint = peer.identity.fingerprint
             peerName = peer.name
@@ -228,13 +230,13 @@ class NativeDirectTransport(
         require(packet.isNotEmpty() && packet.size <= 1024) {
             "Direct protocol packet exceeds the current ECF3 payload limit"
         }
-        val frame = NativeModem.encode(packet)
+        val frame = NativeModem.encode(packet, activeSymbolRate)
         check(enqueueAudio(frame.samples)) { "Audio playback queue is full or duplex audio is not running" }
     }
 
     private fun publishState() {
         val state = handshake?.state ?: NativePeerHandshake.State.CLOSED
-        onStateChanged("$state · $peerName · ECF3 200 baud")
+        onStateChanged("$state · $peerName · ECF3 $activeSymbolRate baud")
     }
 
     private fun closeUnlocked() {
@@ -249,5 +251,6 @@ class NativeDirectTransport(
         localIdentity = null
         peerName = ""
         peerFingerprint = ""
+        activeSymbolRate = settingsProvider().directSymbolRate
     }
 }

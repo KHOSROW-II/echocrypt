@@ -19,7 +19,7 @@ import kotlin.math.sin
 object NativeModem {
     private val MAGIC = byteArrayOf(0x45, 0x43, 0x46, 0x33) // ECF3
     private const val SAMPLE_RATE = 48_000
-    private const val SYMBOL_RATE = 200
+    val supportedSymbolRates = setOf(100, 200, 400, 800, 1_200, 1_500)
     private const val MARK_HZ = 1_800
     private const val SPACE_HZ = 2_400
     private const val GAIN = 0.35
@@ -37,7 +37,12 @@ object NativeModem {
         val durationSeconds: Double
     )
 
-    fun encode(payload: ByteArray): EncodedFrame {
+    fun encode(payload: ByteArray, symbolRate: Int = 200): EncodedFrame {
+        require(symbolRate in supportedSymbolRates) {
+            "Unsupported symbol rate $symbolRate; supported rates: " + supportedSymbolRates.sorted().joinToString()
+        }
+        require(SAMPLE_RATE % symbolRate == 0) { "Symbol rate must divide the 48 kHz sample clock exactly" }
+        val samplesPerSymbol = SAMPLE_RATE / symbolRate
         require(payload.isNotEmpty()) { "Payload must not be empty" }
         require(payload.size <= MAX_PAYLOAD) { "Payload exceeds $MAX_PAYLOAD bytes" }
 
@@ -63,7 +68,6 @@ object NativeModem {
             .digest("ECHOCRYPT/ECF3/SYNC/v1".toByteArray(Charsets.UTF_8))
             .copyOfRange(0, 8)
         val bits = bytesToBits(sync).toIntArray() + encodedHeader.toIntArray() + tailBits.toIntArray()
-        val samplesPerSymbol = SAMPLE_RATE / SYMBOL_RATE
         val output = FloatArray(bits.size * samplesPerSymbol + 96)
         var phase = 0.0
         var lastFrequency = MARK_HZ

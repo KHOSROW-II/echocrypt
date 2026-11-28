@@ -500,7 +500,7 @@ internal class NativeBroadcastAssembler {
         }
         if (previous == null) partial.fragments[frame.index] = frame.payload.copyOf()
         partial.updatedAt = nowMillis
-        val used = partials.values.sumOf { it.fragments.values.sumOf(ByteArray::size) }
+        val used = partials.values.sumOf { partial -> partial.fragments.values.sumOf { bytes -> bytes.size } }
         if (used > maximumTotalBytes) {
             partials.remove(key)
             throw IllegalArgumentException("Broadcast reassembly memory limit exceeded")

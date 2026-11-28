@@ -1,6 +1,7 @@
 package org.echocrypt.android.protocol
 
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
@@ -24,7 +25,7 @@ internal class NativeBroadcastFileAssembler(
     private data class Incoming(
         val senderId: ByteArray, val messageId: ByteArray, val manifest: Manifest,
         val partFile: File, val randomFile: RandomAccessFile, val received: BitSet,
-        var updatedAt: Long, var lastRetryAt: Long = 0L, var retryCount: Int = 0
+        var updatedAt: Long, var lastRetryAt: Long = 0L, var retryCount: Int = 0, var retryCursor: Int = 0
     )
     private data class Waiting(
         val senderId: ByteArray, val messageId: ByteArray,
@@ -78,16 +79,17 @@ internal class NativeBroadcastFileAssembler(
             waiting.retryCount++
         }
         incoming.values.forEach { state ->
-            if (state.retryCount >= 5 || now - state.updatedAt < 5_000L ||
+            if (state.retryCount >= 128 || now - state.updatedAt < 5_000L ||
                 now - state.lastRetryAt < 7_000L || state.received.cardinality() >= state.manifest.chunkCount) {
                 return@forEach
             }
             val missing = ArrayList<Int>()
-            var index = state.received.nextClearBit(0)
+            var index = state.received.nextClearBit(state.retryCursor)
             while (index < state.manifest.chunkCount && missing.size < 96) {
                 missing += index
                 index = state.received.nextClearBit(index + 1)
             }
+            state.retryCursor = if (index >= state.manifest.chunkCount) 0 else index
             if (missing.isNotEmpty()) {
                 result += codec.encodeRetryRequest(
                     state.senderId, state.messageId, NativeBroadcastCodec.KIND_FILE_CHUNK, missing,

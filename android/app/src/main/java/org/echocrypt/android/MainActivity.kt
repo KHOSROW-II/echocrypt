@@ -61,6 +61,8 @@ class MainActivity : ComponentActivity() {
     private val streamReceiver = NativeStreamReceiver()
     private val chunkSequence = AtomicLong(0L)
     private val sequenceGuard = PcmChunkSequenceGuard()
+    private val audioGeneration = AtomicLong(0L)
+    private val audioErrorGeneration = AtomicLong(-1L)
     private lateinit var directTransport: NativeDirectTransport
     private lateinit var broadcastTransport: NativeBroadcastTransport
     private lateinit var settingsStore: EchocryptSettingsStore
@@ -133,14 +135,14 @@ class MainActivity : ComponentActivity() {
                 broadcastJoined = value.startsWith("JOINED")
             } }
         )
-        lastReceivedFile = directTransport.latestReceivedFile()
-        refreshTrustedPeers()
         reliabilityHandler.postDelayed(reliabilityTicker, 1_000L)
 
         setContent {
+            var appReady by remember { mutableStateOf(false) }
             var appSettings by remember { mutableStateOf(initialSettings) }
             val logDirectoryPath = remember { AppEventLog.directoryPath(applicationContext) }
             var listening by remember { mutableStateOf(false) }
+            var audioTransition by remember { mutableStateOf(false) }
             var level by remember { mutableFloatStateOf(-90f) }
             var status by remember { mutableStateOf("READY") }
             var error by remember { mutableStateOf<String?>(null) }
@@ -150,6 +152,21 @@ class MainActivity : ComponentActivity() {
             var lastReceived by remember { mutableStateOf("No ECF3 frame received") }
             var receiveError by remember { mutableStateOf<String?>(null) }
             var effectsStatus by remember { mutableStateOf("AEC: unknown · Noise suppression: unknown") }
+
+            LaunchedEffect(Unit) {
+                executor.execute {
+                    val restoredFile = runCatching { directTransport.latestReceivedFile() }.getOrNull()
+                    val restoredPeers = runCatching { directTransport.trustedPeers() }.getOrDefault(emptyList())
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            lastReceivedFile = restoredFile
+                            trustedPeers = restoredPeers
+                            appReady = true
+                            AppEventLog.record("APP_READY", "trustedPeers=" + restoredPeers.size + " receivedFile=" + (restoredFile != null))
+                        }
+                    }
+                }
+            }
 
             val saveReceivedFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri: Uri? ->
                 val source = lastReceivedFile
@@ -215,7 +232,7 @@ class MainActivity : ComponentActivity() {
                         if (sequenceGuard.requiresReset(sequence)) {
                             streamReceiver.reset()
                             AppEventLog.record("AUDIO_RX_OVERRUN", "pcmSequence=" + sequence)
-                        runOnUiThread { receiveError = "Audio processing fell behind; decoder reacquired after dropped PCM." }
+                            runOnUiThread { receiveError = "Audio processing fell behind; decoder reacquired after dropped PCM." }
                         }
                         val frames = streamReceiver.push(pcm)
                         if (frames.isNotEmpty()) {
@@ -231,44 +248,106 @@ class MainActivity : ComponentActivity() {
                     }
                 } catch (_: RejectedExecutionException) {
                     AppEventLog.record("AUDIO_RX_QUEUE_OVERFLOW")
-                    AppEventLog.record("AUDIO_RX_QUEUE_OVERFLOW")
                     runOnUiThread { receiveError = "Receive processing overloaded; audio chunks were dropped. Waiting for resynchronization." }
                 }
             }
             val start = {
-                error = null
-                receiveError = null
-                chunkSequence.set(0L)
-                receiveExecutor.execute { streamReceiver.reset(); sequenceGuard.reset() }
-                executor.execute {
-                    try {
-                        AppEventLog.record("AUDIO_DUPLEX_START_REQUESTED", "preferredOutputRate=" + appSettings.preferredOutputSampleRate)
-                        val session = DuplexAudioSession(
-                            onPcm = onCapturedPcm,
-                            onError = { message ->
-                                AppEventLog.record("AUDIO_DUPLEX_ERROR", message)
-                                runOnUiThread {
-                                    listening = false; status = "AUDIO ERROR"; error = message
-                                    directTransport.disconnect(); broadcastTransport.leave()
+                if (!audioTransition && !listening) {
+                    audioTransition = true
+                    error = null
+                    receiveError = null
+                    status = "STARTING"
+                    chunkSequence.set(0L)
+                    val generation = audioGeneration.incrementAndGet()
+                    audioErrorGeneration.set(-1L)
+                    // The single-threaded receive executor drains old PCM before this reset.
+                    runCatching {
+                        receiveExecutor.execute { streamReceiver.reset(); sequenceGuard.reset() }
+                    }
+                    executor.execute {
+                        var candidate: DuplexAudioSession? = null
+                        try {
+                            if (audioGeneration.get() != generation || isFinishing || isDestroyed) return@execute
+                            val stale = duplexSession
+                            duplexSession = null
+                            stale?.stop()
+
+                            AppEventLog.record("AUDIO_DUPLEX_START_REQUESTED",
+                                "generation=" + generation + " preferredOutputRate=" + appSettings.preferredOutputSampleRate)
+                            val session = DuplexAudioSession(
+                                onPcm = { pcm ->
+                                    if (audioGeneration.get() == generation) onCapturedPcm(pcm)
+                                },
+                                onError = { message ->
+                                    if (audioGeneration.get() == generation &&
+                                        audioErrorGeneration.compareAndSet(-1L, generation)) {
+                                        AppEventLog.record("AUDIO_DUPLEX_ERROR",
+                                            "generation=" + generation + " message=" + message)
+                                        executor.execute {
+                                            if (audioGeneration.get() != generation) return@execute
+                                            val failed = duplexSession
+                                            duplexSession = null
+                                            runCatching { failed?.stop() }
+                                            runOnUiThread {
+                                                if (audioGeneration.get() == generation && !isFinishing) {
+                                                    listening = false
+                                                    audioTransition = false
+                                                    status = "AUDIO ERROR"
+                                                    error = message
+                                                    directTransport.disconnect()
+                                                    broadcastTransport.leave()
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
+                                onInputLevel = { value ->
+                                    if (audioGeneration.get() == generation) {
+                                        runOnUiThread {
+                                            if (audioGeneration.get() == generation) level = value
+                                        }
+                                    }
+                                },
+                                settings = appSettings
+                            )
+                            candidate = session
+                            session.start()
+
+                            if (audioGeneration.get() != generation || isFinishing || isDestroyed) {
+                                runCatching { session.stop() }
+                                return@execute
+                            }
+                            duplexSession = session
+
+                            runOnUiThread {
+                                if (audioGeneration.get() == generation && !isFinishing) {
+                                    listening = true
+                                    audioTransition = false
+                                    status = "FULL DUPLEX"
+                                    effectsStatus = "AEC: " +
+                                        (if (session.supportsEchoCancellation) "ON" else "unavailable") +
+                                        " · Noise suppression: " +
+                                        (if (session.supportsNoiseSuppression) "ON" else "unavailable") +
+                                        " · Output: " + session.outputDescription
+                                    AppEventLog.record("AUDIO_DUPLEX_STARTED",
+                                        "generation=" + generation + " " + effectsStatus)
                                 }
-                                executor.execute { duplexSession?.stop(); duplexSession = null }
-                            },
-                            onInputLevel = { value -> runOnUiThread { level = value } },
-                            settings = appSettings
-                        )
-                        duplexSession = session
-                        session.start()
-                        runOnUiThread {
-                            status = "FULL DUPLEX"
-                            effectsStatus = "AEC: " + (if (session.supportsEchoCancellation) "ON" else "unavailable") +
-                                " · Noise suppression: " + (if (session.supportsNoiseSuppression) "ON" else "unavailable") +
-                                " · Output: " + session.outputDescription
-                            AppEventLog.record("AUDIO_DUPLEX_STARTED", effectsStatus)
+                            }
+                        } catch (failure: Exception) {
+                            AppEventLog.record("AUDIO_DUPLEX_START_ERROR",
+                                "generation=" + generation + " " +
+                                    (failure.message ?: failure.javaClass.simpleName))
+                            runCatching { candidate?.stop() }
+                            if (duplexSession === candidate) duplexSession = null
+                            runOnUiThread {
+                                if (audioGeneration.get() == generation && !isFinishing) {
+                                    listening = false
+                                    audioTransition = false
+                                    status = "AUDIO ERROR"
+                                    error = failure.message ?: "Could not start full-duplex audio"
+                                }
+                            }
                         }
-                    } catch (e: Exception) {
-                        AppEventLog.record("AUDIO_DUPLEX_START_ERROR", e.message ?: e.javaClass.simpleName)
-                        duplexSession?.stop(); duplexSession = null
-                        runOnUiThread { listening = false; status = "AUDIO ERROR"; error = e.message ?: "Could not start full-duplex audio" }
                     }
                 }
             }
@@ -284,8 +363,10 @@ class MainActivity : ComponentActivity() {
                 )
             ) {
                 EchocryptAppShell(
+                    appReady = appReady,
                     duplexRunning = listening,
                     audioStatus = status,
+                    audioTransition = audioTransition,
                     audioLevel = level,
                     audioEffects = effectsStatus,
                     audioError = error,
@@ -301,32 +382,57 @@ class MainActivity : ComponentActivity() {
                     receiveError = receiveError,
                     modemStatus = modemStatus,
                     onStartDuplex = {
-                        if (hasPermission()) {
-                            listening = true
-                            status = "STARTING"
-                            start()
-                        } else {
-                            permissionResult = { granted ->
-                                if (granted) {
-                                    listening = true
-                                    status = "STARTING"
-                                    start()
-                                } else {
-                                    AppEventLog.record("MICROPHONE_PERMISSION_DENIED")
-                                    error = "Microphone permission denied"
+                        if (!audioTransition && !listening) {
+                            if (hasPermission()) {
+                                start()
+                            } else {
+                                audioTransition = true
+                                status = "WAITING FOR MICROPHONE PERMISSION"
+                                permissionResult = { granted ->
+                                    audioTransition = false
+                                    if (granted) {
+                                        start()
+                                    } else {
+                                        AppEventLog.record("MICROPHONE_PERMISSION_DENIED")
+                                        status = "READY"
+                                        error = "Microphone permission denied"
+                                    }
                                 }
+                                permissionRequest.launch(Manifest.permission.RECORD_AUDIO)
                             }
-                            permissionRequest.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     },
                     onStopDuplex = {
-                        directTransport.disconnect()
-                        broadcastTransport.leave()
-                        AppEventLog.record("AUDIO_DUPLEX_STOPPED")
-                        executor.execute { duplexSession?.stop(); duplexSession = null }
-                        listening = false
-                        level = -90f
-                        status = "READY"
+                        if (listening && !audioTransition) {
+                            audioTransition = true
+                            listening = false
+                            status = "STOPPING"
+                            level = -90f
+                            val generation = audioGeneration.incrementAndGet()
+                            AppEventLog.record("AUDIO_DUPLEX_STOP_REQUESTED", "generation=" + generation)
+                            directTransport.disconnect()
+                            broadcastTransport.leave()
+                            executor.execute {
+                                val stopping = duplexSession
+                                duplexSession = null
+                                try {
+                                    stopping?.stop()
+                                    AppEventLog.record("AUDIO_DUPLEX_STOPPED", "generation=" + generation)
+                                } catch (failure: Exception) {
+                                    AppEventLog.record("AUDIO_DUPLEX_STOP_ERROR",
+                                        failure.message ?: failure.javaClass.simpleName)
+                                }
+                                runCatching {
+                                    receiveExecutor.execute { streamReceiver.reset(); sequenceGuard.reset() }
+                                }
+                                runOnUiThread {
+                                    if (audioGeneration.get() == generation && !isFinishing) {
+                                        audioTransition = false
+                                        status = "READY"
+                                    }
+                                }
+                            }
+                        }
                     },
                     onPlayTestTone = {
                         outputError = null
@@ -508,6 +614,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        audioGeneration.incrementAndGet()
         AppEventLog.record("APP_STOP")
         reliabilityHandler.removeCallbacks(reliabilityTicker)
         if (::broadcastTransport.isInitialized) broadcastTransport.close()

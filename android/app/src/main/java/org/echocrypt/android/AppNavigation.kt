@@ -3,6 +3,7 @@ package org.echocrypt.android
 import java.io.File
 import org.echocrypt.android.protocol.TrustedPeersStore
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,6 +15,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -40,13 +42,16 @@ private enum class AppSection(val title: String, val caption: String) {
     IDENTITY("Identity", "Device keys and trusted contacts"),
     AUDIO("Audio", "Microphone, speaker and full-duplex"),
     DIAGNOSTICS("Diagnostics", "ECF3 receive and output tests"),
-    SETTINGS("Settings", "Current protocol configuration")
+    SETTINGS("Settings", "Current protocol configuration"),
+    MORE("More", "Additional tools and application options")
 }
 
 @Composable
 fun EchocryptAppShell(
+    appReady: Boolean,
     duplexRunning: Boolean,
     audioStatus: String,
+    audioTransition: Boolean,
     audioLevel: Float,
     audioEffects: String,
     audioError: String?,
@@ -91,6 +96,11 @@ fun EchocryptAppShell(
     LaunchedEffect(directEstablished) { if (directEstablished) selected = AppSection.DIRECT }
     LaunchedEffect(broadcastJoined) { if (broadcastJoined) selected = AppSection.BROADCAST }
 
+    if (!appReady) {
+        StartupLoadingScreen()
+        return
+    }
+
     Scaffold(
         containerColor = ShellBackground,
         bottomBar = {
@@ -101,11 +111,9 @@ fun EchocryptAppShell(
             ) {
                 NavItem(AppSection.OVERVIEW, selected, { selected = it }, Icons.Default.Home)
                 NavItem(AppSection.DIRECT, selected, { selected = it }, Icons.Default.ChatBubbleOutline)
-                NavItem(AppSection.FILES, selected, { selected = it }, Icons.Default.FolderOpen)
                 NavItem(AppSection.BROADCAST, selected, { selected = it }, Icons.Default.Public)
-                NavItem(AppSection.IDENTITY, selected, { selected = it }, Icons.Default.Fingerprint)
                 NavItem(AppSection.AUDIO, selected, { selected = it }, Icons.Default.GraphicEq)
-                NavItem(AppSection.SETTINGS, selected, { selected = it }, Icons.Default.Settings)
+                NavItem(AppSection.MORE, selected, { selected = it }, Icons.Default.MoreHoriz)
             }
         }
     ) { insets ->
@@ -183,6 +191,7 @@ fun EchocryptAppShell(
                         effects = audioEffects,
                         error = audioError,
                         outputError = outputError,
+                        transitioning = audioTransition,
                         onStart = onStartDuplex,
                         onStop = onStopDuplex,
                         onPlayTestTone = onPlayTestTone,
@@ -203,6 +212,12 @@ fun EchocryptAppShell(
                         settings = settings,
                         logDirectoryPath = logDirectoryPath,
                         onChange = onSettingsChanged
+                    )
+                    AppSection.MORE -> MoreScreen(
+                        onFiles = { selected = AppSection.FILES },
+                        onIdentity = { selected = AppSection.IDENTITY },
+                        onDiagnostics = { selected = AppSection.DIAGNOSTICS },
+                        onSettings = { selected = AppSection.SETTINGS }
                     )
                 }
             }
@@ -225,7 +240,7 @@ private fun RowScope.NavItem(
         },
         icon = { Icon(icon, contentDescription = section.title) },
         label = { Text(section.title, maxLines = 1, fontSize = 9.sp) },
-        alwaysShowLabel = false,
+        alwaysShowLabel = true,
         colors = NavigationBarItemDefaults.colors(
             selectedIconColor = ShellGold,
             selectedTextColor = ShellGold,
@@ -556,6 +571,7 @@ private fun AudioScreen(
     effects: String,
     error: String?,
     outputError: String?,
+    transitioning: Boolean,
     onStart: () -> Unit,
     onStop: () -> Unit,
     onPlayTestTone: () -> Unit,
@@ -569,6 +585,10 @@ private fun AudioScreen(
                 Metric("FORMAT", "48 kHz · MONO PCM16", ShellGold)
             }
             Text(status, color = ShellMuted, fontSize = 11.sp)
+            if (transitioning) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = ShellGold)
+                Text("Audio device transition in progress. Controls are temporarily locked.", color = ShellGold, fontSize = 10.sp)
+            }
             Text("Input level · ${level.toInt()} dB", color = ShellGold, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
             Box(
                 Modifier.fillMaxWidth().height(8.dp)
@@ -584,17 +604,17 @@ private fun AudioScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = onStart,
-                    enabled = !duplexRunning,
+                    enabled = !duplexRunning && !transitioning,
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(containerColor = ShellGold, contentColor = ShellBackground)
                 ) { Text("Start Duplex") }
-                OutlinedButton(onClick = onStop, enabled = duplexRunning, modifier = Modifier.weight(1f)) {
+                OutlinedButton(onClick = onStop, enabled = duplexRunning && !transitioning, modifier = Modifier.weight(1f)) {
                     Text("Stop")
                 }
             }
         }
         SectionCard("Speaker test", "Play a tone to check the selected Android output device.") {
-            Button(onClick = onPlayTestTone, enabled = !duplexRunning, modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = onPlayTestTone, enabled = !duplexRunning && !transitioning, modifier = Modifier.fillMaxWidth()) {
                 Text("Play " + speakerTestFrequencyHz + " Hz test tone")
             }
             Text("The standalone output test is disabled while Full Duplex is active.", color = ShellMuted, fontSize = 10.sp)
@@ -642,6 +662,50 @@ private fun DiagnosticsScreen(
         SectionCard("Safe diagnostic use") {
             Text("Disconnect Direct before sending the unencrypted diagnostic frame. Use a second recording device or an acoustic loopback setup to inspect reception.", color = ShellMuted, fontSize = 11.sp, lineHeight = 16.sp)
         }
+    }
+}
+
+@Composable
+private fun MoreScreen(
+    onFiles: () -> Unit,
+    onIdentity: () -> Unit,
+    onDiagnostics: () -> Unit,
+    onSettings: () -> Unit
+) {
+    PageColumn {
+        PageTitle("More", "Additional ECHOCRYPT tools and configuration.")
+        SectionCard("Application") {
+            QuickAction("Files", "Send and export encrypted files.", onFiles)
+            HorizontalDivider(color = ShellLine)
+            QuickAction("Identity & trust", "Create this device identity and manage trusted peers.", onIdentity)
+            HorizontalDivider(color = ShellLine)
+            QuickAction("Diagnostics", "Inspect ECF3 reception and run controlled modem tests.", onDiagnostics)
+            HorizontalDivider(color = ShellLine)
+            QuickAction("Settings", "Audio processing, output device compatibility and protocol options.", onSettings)
+        }
+    }
+}
+
+@Composable
+private fun StartupLoadingScreen() {
+    Column(
+        Modifier.fillMaxSize().background(ShellBackground).padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text("ECHOCRYPT", color = Color.White, fontWeight = FontWeight.Black,
+            fontSize = 28.sp, letterSpacing = 3.sp)
+        Spacer(Modifier.height(9.dp))
+        Text("NATIVE ACOUSTIC COMMUNICATION", color = ShellMuted,
+            fontSize = 9.sp, letterSpacing = 1.5.sp)
+        Spacer(Modifier.height(34.dp))
+        CircularProgressIndicator(color = ShellGold, strokeWidth = 3.dp)
+        Spacer(Modifier.height(18.dp))
+        Text("Preparing local session", color = ShellGold, fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(7.dp))
+        Text("Restoring trusted peers and received files…", color = ShellMuted,
+            fontSize = 10.sp)
     }
 }
 

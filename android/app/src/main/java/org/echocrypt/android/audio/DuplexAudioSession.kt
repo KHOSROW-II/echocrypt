@@ -203,13 +203,23 @@ class DuplexAudioSession(
             }
         }
 
-        if (capture !== Thread.currentThread()) runCatching { capture?.join(1_000) }
-        if (playback !== Thread.currentThread()) runCatching { playback?.join(1_000) }
+        // AudioRecord.stop() and AudioTrack.stop() must unblock their blocking I/O
+        // before a replacement session is allowed to claim the device.
+        if (capture !== Thread.currentThread()) runCatching { capture?.join(2_500) }
+        if (playback !== Thread.currentThread()) runCatching { playback?.join(2_500) }
+        if (capture?.isAlive == true || playback?.isAlive == true) {
+            org.echocrypt.android.AppEventLog.record("AUDIO_WORKER_STOP_TIMEOUT",
+                "captureAlive=" + (capture?.isAlive == true) + " playbackAlive=" + (playback?.isAlive == true))
+            capture?.interrupt()
+            playback?.interrupt()
+            if (capture !== Thread.currentThread()) runCatching { capture?.join(1_000) }
+            if (playback !== Thread.currentThread()) runCatching { playback?.join(1_000) }
+        }
 
-        recorder?.release()
-        track?.release()
-        echoCanceler?.release()
-        noiseSuppressor?.release()
+        runCatching { recorder?.release() }
+        runCatching { track?.release() }
+        runCatching { echoCanceler?.release() }
+        runCatching { noiseSuppressor?.release() }
         recorder = null
         track = null
         openedOutput = null

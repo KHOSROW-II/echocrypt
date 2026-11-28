@@ -211,7 +211,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: echocrypt-firefox
-          path: dist/extensions/echocrypt-firefox.zip
+          path: dist/extensions/echocrypt-firefox.xpi
           if-no-files-found: error
           retention-days: 14
       - name: Assemble complete platform package
@@ -416,7 +416,7 @@ jobs:
             find release-assets -type f \( \
               -name 'echocrypt-*.zip' -o -name 'echocrypt-*.deb' -o \
               -name 'echocrypt-*.rpm' -o -name 'echocrypt-*.msi' -o \
-              -name 'echocrypt-*.pkg' -o -name 'echocrypt-*.apk' -o -name 'SHA256SUMS' -o \
+              -name 'echocrypt-*.pkg' -o -name 'echocrypt-*.apk' -o -name 'echocrypt-*.xpi' -o -name 'SHA256SUMS' -o \
               -name 'RELEASE_NOTES.md' \
             \) -print0 | sort -z
           )

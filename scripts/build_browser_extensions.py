@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build deterministic ZIPs for Chrome, Edge, and Firefox."""
+"""Build browser extension archives with manifests at the archive root."""
 import argparse
 import json
 from pathlib import Path
@@ -17,14 +17,17 @@ def build(browser: str, output: Path) -> Path:
         else ["firefox/manifest.json", "firefox/background.js", "firefox/content.js", "pcm_worklet.js", "native_host.py"]
     )
     output.mkdir(parents=True, exist_ok=True)
-    target = output / f"echocrypt-{browser}.zip"
+    # Chrome/Edge use ZIP archives that extract directly to the extension root.
+    # Firefox uses the same ZIP container format with the conventional .xpi suffix.
+    suffix = "xpi" if browser == "firefox" else "zip"
+    target = output / f"echocrypt-{browser}.{suffix}"
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as archive:
         for item in files:
             source = EXT / item
             if not source.is_file():
                 raise FileNotFoundError(source)
-            archive.write(source, Path("echocrypt") / Path(item).name)
-        archive.writestr("echocrypt/BUILD-METADATA.json", json.dumps({"browser": browser}, indent=2) + "\n")
+            archive.write(source, Path(item).name)
+        archive.writestr("BUILD-METADATA.json", json.dumps({"browser": browser}, indent=2) + "\n")
     with zipfile.ZipFile(target) as archive:
         if archive.testzip():
             raise RuntimeError(f"Invalid archive: {target}")

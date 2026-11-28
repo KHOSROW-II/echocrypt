@@ -70,10 +70,14 @@ class NativeStreamReceiver(
             if (truncated) { waitingForPayload = true; break }
             if (match != null) {
                 val timed = match.decode
+                val consumed = timed.startSample + match.frameSamples
+                if (consumed > buffer.size) {
+                    waitingForPayload = true
+                    break
+                }
                 output += ReceivedFrame(timed.payload, absoluteBase + timed.startSample,
                     match.frameSamples, timed.symbolRate)
-                val consumed = timed.startSample + match.frameSamples
-                buffer = buffer.copyOfRange(minOf(consumed, buffer.size), buffer.size)
+                buffer = buffer.copyOfRange(consumed, buffer.size)
                 absoluteBase += consumed
                 nextCandidate = 0
                 continue

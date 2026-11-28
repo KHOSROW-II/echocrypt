@@ -6,6 +6,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
+import java.io.File
+import java.security.MessageDigest
 
 class NativeBroadcastCodecTest {
     @Test fun desktopCompatibleEcbv1GoldenPacket() {
@@ -72,4 +74,71 @@ class NativeBroadcastCodecTest {
         packet[packet.lastIndex - 5] = (packet[packet.lastIndex - 5].toInt() xor 0x40).toByte()
         assertThrows(IllegalArgumentException::class.java) { receiver.decode(packet) }
     }
+    @Test fun desktopStyleV2FileFramesReassembleAndVerifySha256() {
+        val sender = NativeBroadcastCodec("ALICE001".toByteArray())
+        val receiver = NativeBroadcastCodec("BOB00001".toByteArray())
+        val source = File.createTempFile("echocrypt-broadcast-source", ".bin")
+        val storage = java.nio.file.Files.createTempDirectory("echocrypt-broadcast-receiver").toFile()
+        val receiverAssembler = org.echocrypt.android.protocol.NativeBroadcastFileAssembler(receiver, storage)
+        try {
+            val original = ByteArray(1_437) { index -> ((index * 31 + 7) and 0xff).toByte() }
+            source.writeBytes(original)
+            val plan = sender.prepareFile(source, "payload.bin", 800)
+            assertNull(receiverAssembler.accept(receiver.decode(plan.metadataPacket)))
+            val frames = (0 until plan.chunkCount).map { receiver.decode(plan.chunkPacket(it)) }
+            assertNull(receiverAssembler.accept(frames[2]))
+            assertNull(receiverAssembler.accept(frames[0]))
+            val file = checkNotNull(receiverAssembler.accept(frames[1]))
+            assertEquals("payload.bin", file.name)
+            assertEquals(original.toList(), file.readBytes().toList())
+            assertEquals(
+                MessageDigest.getInstance("SHA-256").digest(original).joinToString("") { "%02x".format(it.toInt() and 0xff) },
+                MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            )
+        } finally {
+            receiverAssembler.close()
+            source.delete()
+            storage.deleteRecursively()
+        }
+    }
+
+    @Test fun fileFramesExposeDesktopEcfhFieldsAndRetryRequestsRoundTrip() {
+        val sender = NativeBroadcastCodec("ALICE001".toByteArray())
+        val receiver = NativeBroadcastCodec("BOB00001".toByteArray())
+        val source = File.createTempFile("echocrypt-broadcast-source", ".dat")
+        try {
+            source.writeBytes(ByteArray(900) { it.toByte() })
+            val plan = sender.prepareFile(source, "data.dat", 400)
+            val chunk = receiver.decode(plan.chunkPacket(1))
+            assertEquals(NativeBroadcastCodec.KIND_FILE_CHUNK, chunk.kind)
+            assertEquals(400, chunk.symbolRate)
+            assertEquals(1, chunk.index)
+            assertEquals(plan.chunkCount, chunk.count)
+            assertEquals(388, chunk.payload.size)
+            val retryPacket = receiver.encodeRetryRequest(
+                sender.senderId, plan.messageId, NativeBroadcastCodec.KIND_FILE_CHUNK, listOf(0, 1)
+            )
+            val retry = sender.parseRetryRequest(sender.decode(retryPacket))
+            assertEquals("ALICE001", String(retry.targetSenderId))
+            assertEquals(plan.messageId.toList(), retry.targetMessageId.toList())
+            assertEquals(listOf(0, 1), retry.indices)
+            assertEquals(
+                NativeBroadcastCodec.RETRY_NEED_HEADER or NativeBroadcastCodec.RETRY_NEED_DATA,
+                retry.flags
+            )
+        } finally { source.delete() }
+    }
+
+    @Test fun outgoingBroadcastFileRejectsPathTraversal() {
+        val sender = NativeBroadcastCodec("ALICE001".toByteArray())
+        val source = File.createTempFile("echocrypt-broadcast-source", ".dat")
+        try {
+            source.writeBytes(byteArrayOf(1, 2, 3))
+            assertThrows(IllegalArgumentException::class.java) {
+                sender.prepareFile(source, "../unsafe.dat", 800)
+            }
+        } finally { source.delete() }
+    }
+
 }
+

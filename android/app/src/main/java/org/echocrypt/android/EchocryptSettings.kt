@@ -19,6 +19,8 @@ data class EchocryptSettings(
         require(preferredOutputSampleRate in SUPPORTED_OUTPUT_RATES) { "Unsupported output sample rate" }
         require(speakerTestFrequencyHz in 100..10_000) { "Test tone frequency must be 100–10,000 Hz" }
         require(speakerTestDurationMs in 100..5_000) { "Test tone duration must be 100–5,000 ms" }
+        require(directSymbolRate in SUPPORTED_SYMBOL_RATES) { "Unsupported Direct symbol rate" }
+        require(broadcastSymbolRate in SUPPORTED_BROADCAST_SYMBOL_RATES) { "Unsupported Broadcast symbol rate" }
         require(directPaddingBlock in ALLOWED_PADDING) { "Unsupported Direct padding block" }
         return this
     }
@@ -26,6 +28,7 @@ data class EchocryptSettings(
     companion object {
         val SUPPORTED_OUTPUT_RATES = setOf(0, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000)
         val SUPPORTED_SYMBOL_RATES = setOf(100, 200, 400, 800, 1_200, 1_500)
+        val SUPPORTED_BROADCAST_SYMBOL_RATES = setOf(100, 200, 400, 800)
         val ALLOWED_PADDING = setOf(0, 32, 64, 128, 256)
     }
 }

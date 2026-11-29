@@ -86,7 +86,10 @@ object NativeDemodulator {
         val table = toneTable(symbolRate)
         val sps = table.samplesPerSymbol
         require(samples.size - startSample >= SYNC_SYMBOLS * sps)
-        val stride = maxOf(1, sps / 48)
+        // Keep enough samples to resolve the highest carrier without doing a full
+        // 48-point correlation for every symbol at the faster modem profiles.
+        val pointsPerSymbol = maxOf(8, kotlin.math.ceil(2.5 * SPACE_HZ / symbolRate).toInt())
+        val stride = maxOf(1, sps / pointsPerSymbol)
         var score = 0.0
         for (index in 0 until SYNC_SYMBOLS) {
             val offset = startSample + index * sps
@@ -106,39 +109,122 @@ object NativeDemodulator {
     }
 
     data class TimedDecode(val payload: ByteArray, val symbolPeriod: Double, val startSample: Int, val symbolRate: Int)
+    data class TimedHeader(
+        val payloadLength: Int,
+        val symbolPeriod: Double,
+        val startSample: Int,
+        val symbolRate: Int
+    )
 
-    fun decodeWithTimingRecovery(
-        samples: FloatArray, candidateStart: Int, searchRadius: Int = 8, symbolRate: Int = 200
-    ): TimedDecode {
+    /**
+     * Acquires and validates only the sync + protected header. The result can be
+     * retained while later 20 ms PCM chunks arrive, avoiding repeated expensive
+     * timing recovery for every chunk of an incomplete payload.
+     */
+    fun acquireHeaderWithTimingRecovery(
+        samples: FloatArray,
+        candidateStart: Int,
+        searchRadius: Int = 8,
+        symbolRate: Int = 200
+    ): TimedHeader {
         require(candidateStart >= 0 && candidateStart < samples.size)
-        val table = toneTable(symbolRate)
-        val sps = table.samplesPerSymbol
+        require(searchRadius >= 0)
+        val sps = samplesPerSymbol(symbolRate)
+        val headerSymbolCount = SYNC_SYMBOLS + HEADER_SYMBOLS
+        val headerSampleCount = headerSymbolCount * sps
         val firstStart = maxOf(0, candidateStart - searchRadius)
-        val lastStart = minOf(candidateStart + searchRadius, samples.size - SYNC_SYMBOLS * sps)
-        require(lastStart >= firstStart) { "Not enough samples for timing acquisition" }
-        var bestStart = candidateStart
+        val lastStart = minOf(candidateStart + searchRadius, samples.size - headerSampleCount - 2)
+        require(lastStart >= firstStart) { "Not enough samples for ECF3 sync and protected header" }
+
+        var bestStart = candidateStart.coerceIn(firstStart, lastStart)
         var bestPeriod = sps.toDouble()
         var bestScore = Double.NEGATIVE_INFINITY
         var period = sps - 1.2
         while (period <= sps + 1.2001) {
             for (start in firstStart..lastStart) {
                 val score = timedSyncConfidence(samples, start, period, symbolRate)
-                if (score > bestScore) { bestScore = score; bestStart = start; bestPeriod = period }
+                if (score > bestScore) {
+                    bestScore = score
+                    bestStart = start
+                    bestPeriod = period
+                }
             }
-            period += 0.1
+            period += 0.2
         }
-        require(bestScore > 0.12) { "ECF3 sync marker not detected during timing recovery (confidence=$bestScore, rate=$symbolRate)" }
-        val available = samples.size - bestStart
-        val outputSize = ((available / bestPeriod) * sps).toInt()
-        require(outputSize >= (SYNC_SYMBOLS + HEADER_SYMBOLS) * sps)
-        val normalized = FloatArray(outputSize) { index ->
+        require(bestScore > 0.12) {
+            "ECF3 sync marker not detected during timing recovery (confidence=" +
+                bestScore + ", rate=" + symbolRate + ")"
+        }
+
+        val normalizedHeader = FloatArray(headerSampleCount) { index ->
             val sourcePosition = bestStart + index * bestPeriod / sps
             val left = sourcePosition.toInt()
             val fraction = sourcePosition - left
             if (left + 1 >= samples.size) samples[samples.lastIndex]
             else (samples[left] * (1.0 - fraction) + samples[left + 1] * fraction).toFloat()
         }
-        return TimedDecode(decodeAligned(normalized, symbolRate = symbolRate), bestPeriod, bestStart, symbolRate)
+        val headerStart = SYNC_SYMBOLS * sps
+        val headerLlrs = FloatArray(HEADER_SYMBOLS) {
+            symbolMetric(normalizedHeader, headerStart + it * sps, symbolRate)
+        }
+        val header = decodeProtectedHeader(headerLlrs)
+        val buffer = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN)
+        val magic = ByteArray(4).also { buffer.get(it) }
+        require(magic.contentEquals(MAGIC)) { "Unsupported modem frame version" }
+        val payloadLength = buffer.short.toInt() and 0xffff
+        val fecId = buffer.get().toInt() and 0xff
+        val hopSeed = buffer.int
+        require(payloadLength in 1..MAX_PAYLOAD) { "Invalid ECF3 payload length: " + payloadLength }
+        require(fecId == 3) { "Native receiver currently supports convolutional FEC only" }
+        require(hopSeed == 0) { "Authenticated frequency hopping is not supported by this decoder yet" }
+
+        return TimedHeader(payloadLength, bestPeriod, bestStart, symbolRate)
+    }
+
+    /** Number of samples required before the complete frame and its guard are safe to consume. */
+    fun requiredFrameInputSamples(header: TimedHeader): Int {
+        val symbols = frameSymbolCount(header.payloadLength)
+        return kotlin.math.ceil(
+            header.startSample + symbols * header.symbolPeriod + 96.0
+        ).toInt() + 1
+    }
+
+    /** Full frame length, including the encoder's fixed 96-sample trailing guard. */
+    fun frameSampleCount(header: TimedHeader): Int {
+        val symbols = frameSymbolCount(header.payloadLength)
+        return kotlin.math.ceil(symbols * header.symbolPeriod).toInt() + 96
+    }
+
+    private fun frameSymbolCount(payloadLength: Int): Int =
+        SYNC_SYMBOLS + HEADER_SYMBOLS + (((payloadLength + 4) * 8 + CONV_K - 1) * 2)
+
+    fun decodeWithTimingRecovery(samples: FloatArray, header: TimedHeader): TimedDecode {
+        val sps = samplesPerSymbol(header.symbolRate)
+        val symbolCount = frameSymbolCount(header.payloadLength)
+        val requiredEnd = kotlin.math.ceil(header.startSample + symbolCount * header.symbolPeriod).toInt() + 1
+        require(requiredEnd <= samples.size) {
+            "Truncated ECF3 payload: need " + requiredEnd + " samples, received " + samples.size
+        }
+        val normalized = FloatArray(symbolCount * sps) { index ->
+            val sourcePosition = header.startSample + index * header.symbolPeriod / sps
+            val left = sourcePosition.toInt()
+            val fraction = sourcePosition - left
+            if (left + 1 >= samples.size) samples[samples.lastIndex]
+            else (samples[left] * (1.0 - fraction) + samples[left + 1] * fraction).toFloat()
+        }
+        val payload = decodeAligned(normalized, symbolRate = header.symbolRate)
+        return TimedDecode(payload, header.symbolPeriod, header.startSample, header.symbolRate)
+    }
+
+    /** Backwards-compatible one-shot entry point used by modem tests and diagnostics. */
+    fun decodeWithTimingRecovery(
+        samples: FloatArray,
+        candidateStart: Int,
+        searchRadius: Int = 8,
+        symbolRate: Int = 200
+    ): TimedDecode {
+        val header = acquireHeaderWithTimingRecovery(samples, candidateStart, searchRadius, symbolRate)
+        return decodeWithTimingRecovery(samples, header)
     }
 
     private fun timedSyncConfidence(samples: FloatArray, start: Int, period: Double, symbolRate: Int): Double {

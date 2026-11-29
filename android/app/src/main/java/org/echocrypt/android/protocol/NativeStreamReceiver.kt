@@ -126,7 +126,17 @@ class NativeStreamReceiver(
                     NativeDemodulator.fastSyncConfidence(buffer, cursor, rate, nominalPeriod - 1.2),
                     NativeDemodulator.fastSyncConfidence(buffer, cursor, rate, nominalPeriod + 1.2)
                 )
-                if (confidence < prefilterThreshold) {
+                val requiredConfidence = maxOf(
+                    prefilterThreshold,
+                    when (rate) {
+                        // The shortest symbol periods provide fewer coherent samples;
+                        // keep a lower but still selective threshold for those profiles.
+                        1_500 -> 0.22
+                        1_200 -> 0.30
+                        else -> 0.35
+                    }
+                )
+                if (confidence < requiredConfidence) {
                     cursor += scanStride
                     continue
                 }

@@ -77,9 +77,9 @@ object NativeDemodulator {
     }
 
     /**
-     * Low-cost sync prefilter for stream scanning. It samples 48 evenly spaced
-     * points per symbol (every fifth PCM sample), reducing correlation work by
-     * 5x. This is only a candidate gate; decodeAligned performs the full check.
+     * Low-cost sync prefilter for stream scanning. Sampling density is selected
+     * per baud rate so the highest carrier remains safely resolved without doing
+     * a full-rate correlator for every possible start offset.
      */
     fun fastSyncConfidence(samples: FloatArray, startSample: Int, symbolRate: Int = 200): Double {
         require(startSample >= 0)
@@ -131,9 +131,11 @@ object NativeDemodulator {
         require(searchRadius >= 0)
         val sps = samplesPerSymbol(symbolRate)
         val headerSymbolCount = SYNC_SYMBOLS + HEADER_SYMBOLS
-        val headerSampleCount = headerSymbolCount * sps
+        // The timing search permits a symbol period up to 1.2 samples longer
+        // than nominal; reserve that full span before reading the protected header.
+        val maximumHeaderSpan = kotlin.math.ceil(headerSymbolCount * (sps + 1.2)).toInt() + 2
         val firstStart = maxOf(0, candidateStart - searchRadius)
-        val lastStart = minOf(candidateStart + searchRadius, samples.size - headerSampleCount - 2)
+        val lastStart = minOf(candidateStart + searchRadius, samples.size - maximumHeaderSpan)
         require(lastStart >= firstStart) { "Not enough samples for ECF3 sync and protected header" }
 
         var bestStart = candidateStart.coerceIn(firstStart, lastStart)

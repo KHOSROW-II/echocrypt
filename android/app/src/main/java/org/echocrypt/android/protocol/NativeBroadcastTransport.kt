@@ -8,7 +8,9 @@ import java.util.LinkedHashMap
 /** Open room using desktop ECBR v1/v2 framing. Broadcast is intentionally public. */
 class NativeBroadcastTransport(
     private val enqueueAudio: (FloatArray, () -> Unit) -> Boolean,
+    private val cancelAudioPlayback: () -> Int = { 0 },
     private val symbolRateProvider: () -> Int = { 800 },
+    private val onSendStateChanged: (Boolean) -> Unit = {},
     private val onTextReceived: (sender: String, text: String) -> Unit,
     private val onError: (String) -> Unit,
     private val onStateChanged: (String) -> Unit,
@@ -33,6 +35,13 @@ class NativeBroadcastTransport(
     @Volatile var isJoined: Boolean = false
         private set
 
+    val isSending: Boolean
+        @Synchronized get() = playbackInFlight || pendingPackets.isNotEmpty() || activeFilePlan != null
+
+    private fun publishSendState() {
+        onSendStateChanged(isSending)
+    }
+
     init {
         require(outgoingDirectory.exists() || outgoingDirectory.mkdirs()) {
             "Cannot create Broadcast outgoing-file directory"
@@ -48,11 +57,12 @@ class NativeBroadcastTransport(
         AppEventLog.record("BROADCAST_JOIN", "mode=open-public sender=" + senderLabel())
         onStateChanged("JOINED · OPEN PUBLIC BROADCAST")
         pump()
+        publishSendState()
     }
 
     @Synchronized
     fun leave() {
-        if (!isJoined) return
+        if (!isJoined && !playbackInFlight && pendingPackets.isEmpty() && activeFilePlan == null) return
         generation++
         isJoined = false
         activeFilePlan?.let(::cacheOutgoingFile)
@@ -61,8 +71,35 @@ class NativeBroadcastTransport(
         pendingPackets.clear()
         pendingBytes = 0
         playbackInFlight = false
-        AppEventLog.record("BROADCAST_LEAVE")
+        val cancelledAudio = runCatching { cancelAudioPlayback() }.getOrDefault(0)
+        AppEventLog.record("BROADCAST_LEAVE", "cancelledAudioItems=" + cancelledAudio)
         onStateChanged("LEFT · OPEN PUBLIC BROADCAST")
+        publishSendState()
+    }
+
+    /** Cancel the current outgoing message/file queue without leaving the room. */
+    @Synchronized
+    fun cancelSend(): Boolean {
+        val hadPendingSend = playbackInFlight || pendingPackets.isNotEmpty() || activeFilePlan != null
+        if (!hadPendingSend) return false
+
+        generation++
+        val cancelledPlan = activeFilePlan
+        activeFilePlan = null
+        nextFileChunk = 0
+        pendingPackets.clear()
+        pendingBytes = 0
+        playbackInFlight = false
+        val cancelledAudio = runCatching { cancelAudioPlayback() }.getOrDefault(0)
+        cancelledPlan?.source?.delete()
+
+        AppEventLog.record(
+            "BROADCAST_TX_CANCELLED",
+            "file=" + (cancelledPlan?.fileName ?: "none") + " cancelledAudioItems=" + cancelledAudio
+        )
+        if (isJoined) onStateChanged("JOINED · SEND CANCELLED")
+        publishSendState()
+        return true
     }
 
     @Synchronized
@@ -77,6 +114,7 @@ class NativeBroadcastTransport(
             "utf8Bytes=" + text.toByteArray(Charsets.UTF_8).size + " frames=" + frames.size)
         onStateChanged("JOINED · queued " + pendingPackets.size + " frame(s)")
         pump()
+        publishSendState()
         return frames.size
     }
 
@@ -105,6 +143,7 @@ class NativeBroadcastTransport(
                     " chunks=" + plan.chunkCount + " baud=" + plan.symbolRate + " sha256=" + plan.sha256)
             onStateChanged("JOINED · queued file " + plan.fileName + " · 0/" + plan.chunkCount)
             pump()
+            publishSendState()
             return plan.chunkCount + 1
         } catch (failure: Exception) {
             staged.delete()
@@ -157,6 +196,7 @@ class NativeBroadcastTransport(
             if (!enqueuePacket(packet, front = true)) AppEventLog.record("BROADCAST_RETRY_QUEUE_FULL")
         }
         pump()
+        publishSendState()
     }
 
     @Synchronized
@@ -299,6 +339,7 @@ class NativeBroadcastTransport(
                             else "JOINED · sending " + plan.fileName + " · " + nextFileChunk + "/" + plan.chunkCount)
                     }
                     pump()
+                    publishSendState()
                 }
             }
         } catch (failure: Exception) {
@@ -309,6 +350,7 @@ class NativeBroadcastTransport(
         if (!accepted) {
             if (queuedGeneration == generation) playbackInFlight = false
             AppEventLog.record("BROADCAST_AUDIO_QUEUE_FULL", "pendingFrames=" + pendingPackets.size)
+            publishSendState()
         }
     }
 

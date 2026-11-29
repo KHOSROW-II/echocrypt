@@ -137,7 +137,9 @@ class NativeBroadcastTransport(
             val plan = codec.prepareFile(staged, fileName, symbolRateProvider())
             activeFilePlan = plan
             nextFileChunk = 0
-            enqueuePacket(plan.metadataPacket)
+            check(enqueuePacket(plan.metadataPacket)) {
+                "Broadcast transmit queue is full; file metadata was not queued"
+            }
             AppEventLog.record("BROADCAST_TX_FILE",
                 "name=" + plan.fileName + " bytes=" + plan.size +
                     " chunks=" + plan.chunkCount + " baud=" + plan.symbolRate + " sha256=" + plan.sha256)
@@ -240,6 +242,7 @@ class NativeBroadcastTransport(
             AppEventLog.record("BROADCAST_TX_RETRY",
                 "target=" + hex(request.targetMessageId) + " frames=" + response.size)
             pump()
+            publishSendState()
         }
     }
 

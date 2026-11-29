@@ -245,8 +245,8 @@ private fun RowScope.NavItem(
             onSelect(section)
         },
         icon = { Icon(icon, contentDescription = section.title) },
-        label = { Text(section.title, maxLines = 1, fontSize = 9.sp) },
-        alwaysShowLabel = true,
+        label = { Text(section.title, maxLines = 1, fontSize = 8.sp) },
+        alwaysShowLabel = false,
         colors = NavigationBarItemDefaults.colors(
             selectedIconColor = ShellGold,
             selectedTextColor = ShellGold,
@@ -263,9 +263,9 @@ private fun AppHeader(
     duplexRunning: Boolean,
     directEstablished: Boolean
 ) {
-    Surface(color = Color(0xFF0E141E), shadowElevation = 2.dp) {
+    Surface(color = Color(0xFF0C121A), shadowElevation = 0.dp) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 13.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
@@ -273,14 +273,14 @@ private fun AppHeader(
                     "ECHOCRYPT",
                     color = Color.White,
                     fontWeight = FontWeight.Black,
-                    fontSize = 21.sp,
-                    letterSpacing = 2.sp
+                    fontSize = 17.sp,
+                    letterSpacing = 1.2.sp
                 )
                 Text(
                     section.caption.uppercase(),
                     color = ShellMuted,
-                    fontSize = 9.sp,
-                    letterSpacing = 1.15.sp
+                    fontSize = 8.sp,
+                    letterSpacing = 0.45.sp
                 )
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -295,14 +295,14 @@ private fun AppHeader(
 
 @Composable
 private fun StatusPill(label: String, color: Color) {
-    Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(50)) {
+    Surface(color = color.copy(alpha = 0.10f), shape = RoundedCornerShape(4.dp)) {
         Text(
             label,
             color = color,
-            fontSize = 8.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.6.sp,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+            fontSize = 7.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.2.sp,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
         )
     }
 }
@@ -310,8 +310,8 @@ private fun StatusPill(label: String, color: Color) {
 @Composable
 private fun PageColumn(content: @Composable ColumnScope.() -> Unit) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
         content = content
     )
 }
@@ -319,8 +319,8 @@ private fun PageColumn(content: @Composable ColumnScope.() -> Unit) {
 @Composable
 private fun PageTitle(title: String, subtitle: String) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 23.sp)
-        Text(subtitle, color = ShellMuted, fontSize = 12.sp, lineHeight = 17.sp)
+        Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 20.sp)
+        Text(subtitle, color = ShellMuted, fontSize = 11.sp, lineHeight = 15.sp)
     }
 }
 
@@ -332,14 +332,14 @@ private fun SectionCard(
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = ShellPanel),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(7.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(title.uppercase(), color = ShellGold, fontWeight = FontWeight.Bold, fontSize = 12.sp, letterSpacing = 1.1.sp)
+            Text(title.uppercase(), color = ShellGold, fontWeight = FontWeight.Bold, fontSize = 11.sp, letterSpacing = 0.55.sp)
             if (subtitle != null) Text(subtitle, color = ShellMuted, fontSize = 12.sp, lineHeight = 17.sp)
             content()
         }
@@ -427,12 +427,12 @@ private fun SummaryTile(title: String, value: String, modifier: Modifier, onClic
     Surface(
         modifier = modifier,
         color = ShellPanel,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(7.dp),
         onClick = onClick
     ) {
-        Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, color = ShellMuted, fontSize = 9.sp, letterSpacing = 0.8.sp)
-            Text(value, color = ShellGold, fontSize = 25.sp, fontWeight = FontWeight.Bold)
+            Text(value, color = ShellGold, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
         }
     }
 }
@@ -775,12 +775,12 @@ private fun AvailabilityRow(title: String, status: String) {
 private fun NoticeCard(title: String, message: String, isError: Boolean = false) {
     Surface(
         color = (if (isError) ShellRed else ShellGold).copy(alpha = 0.10f),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(7.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, color = if (isError) ShellRed else ShellGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-            Text(message, color = Color.White, fontSize = 11.sp, lineHeight = 16.sp)
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, color = if (isError) ShellRed else ShellGold, fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+            Text(message, color = Color.White, fontSize = 10.sp, lineHeight = 15.sp)
         }
     }
 }

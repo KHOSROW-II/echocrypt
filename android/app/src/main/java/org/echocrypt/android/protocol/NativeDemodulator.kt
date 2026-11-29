@@ -144,6 +144,7 @@ object NativeDemodulator {
         val headerSymbolCount = SYNC_SYMBOLS + HEADER_SYMBOLS
         // The timing search permits a symbol period up to 1.2 samples longer
         // than nominal; reserve that full span before reading the protected header.
+        val headerSampleCount = headerSymbolCount * sps
         val maximumHeaderSpan = kotlin.math.ceil(headerSymbolCount * (sps + 1.2)).toInt() + 2
         val firstStart = maxOf(0, candidateStart - searchRadius)
         val lastStart = minOf(candidateStart + searchRadius, samples.size - maximumHeaderSpan)
@@ -195,17 +196,18 @@ object NativeDemodulator {
     }
 
     /** Number of samples required before the complete frame and its guard are safe to consume. */
-    fun requiredFrameInputSamples(header: TimedHeader): Int {
-        val symbols = frameSymbolCount(header.payloadLength)
-        return kotlin.math.ceil(
-            header.startSample + symbols * header.symbolPeriod + 96.0
-        ).toInt() + 1
-    }
+    fun requiredFrameInputSamples(header: TimedHeader): Int =
+        header.startSample + frameSampleCount(header)
 
-    /** Full frame length, including the encoder's fixed 96-sample trailing guard. */
+    /**
+     * Frame length including the encoder's 96-sample trailing allocation. The
+     * guard is clock-scaled too when the receiver and sender sample clocks differ.
+     * Truncation matches a resampled PCM stream whose output size is floor(input × ratio).
+     */
     fun frameSampleCount(header: TimedHeader): Int {
         val symbols = frameSymbolCount(header.payloadLength)
-        return kotlin.math.ceil(symbols * header.symbolPeriod).toInt() + 96
+        val sps = samplesPerSymbol(header.symbolRate)
+        return (symbols * header.symbolPeriod + 96.0 * header.symbolPeriod / sps).toInt()
     }
 
     private fun frameSymbolCount(payloadLength: Int): Int =

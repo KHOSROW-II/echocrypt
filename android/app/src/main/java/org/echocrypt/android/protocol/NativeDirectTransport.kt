@@ -41,6 +41,10 @@ class NativeDirectTransport(
     val isEstablished: Boolean
         @Synchronized get() = handshake?.established == true
 
+    /** Receive profile is the negotiated Direct rate while a handshake exists. */
+    val receiveSymbolRate: Int
+        @Synchronized get() = if (handshake != null) activeSymbolRate else settingsProvider().directSymbolRate
+
     @Synchronized
     fun startInitiator(peerFingerprint: String) {
         start(peerFingerprint, NativePeerHandshake.Role.INITIATOR)

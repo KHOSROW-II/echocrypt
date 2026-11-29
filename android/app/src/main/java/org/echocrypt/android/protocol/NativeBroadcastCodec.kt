@@ -169,7 +169,7 @@ internal class NativeBroadcastCodec(senderId: ByteArray? = null) {
             "Invalid retry-request fragment list"
         }
         val bounded = selected.take(MAX_RETRY_INDICES)
-        val body = ByteBuffer.allocate(22 + bounded.size * 2).order(ByteOrder.BIG_ENDIAN)
+        val body = ByteBuffer.allocate(24 + bounded.size * 2).order(ByteOrder.BIG_ENDIAN)
             .put(RETRY_MAGIC).put(targetSenderId).put(targetMessageId)
             .put(targetKind.toByte()).put(requestFlags.toByte()).putShort(bounded.size.toShort())
             .apply { bounded.forEach { putShort(it.toShort()) } }.array()

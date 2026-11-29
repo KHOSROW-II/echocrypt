@@ -84,12 +84,14 @@ fun EchocryptAppShell(
     logDirectoryPath: String,
     onSettingsChanged: (EchocryptSettings) -> Unit,
     broadcastJoined: Boolean,
+    broadcastSending: Boolean,
     broadcastAudioReady: Boolean,
     broadcastMessages: List<String>,
     broadcastStatus: String,
     broadcastError: String?,
     onJoinBroadcast: () -> Unit,
     onLeaveBroadcast: () -> Unit,
+    onCancelBroadcastSend: () -> Unit,
     onSendBroadcast: (String) -> Unit,
     onChooseBroadcastFile: () -> Unit
 ) {
@@ -161,12 +163,14 @@ fun EchocryptAppShell(
                     )
                     AppSection.BROADCAST -> BroadcastRoomScreen(
                         joined = broadcastJoined,
+                        sending = broadcastSending,
                         audioReady = broadcastAudioReady,
                         messages = broadcastMessages,
                         status = broadcastStatus,
                         error = broadcastError,
                         onJoin = onJoinBroadcast,
                         onLeave = onLeaveBroadcast,
+                        onCancelSend = onCancelBroadcastSend,
                         onSend = onSendBroadcast,
                         onSendFile = onChooseBroadcastFile,
                         onOpenAudio = { selected = AppSection.AUDIO }

@@ -203,5 +203,43 @@ class NativeModemTest {
         }
     }
 
+
+    @Test
+    fun streamReceiverDecodesBroadcastAt800BaudWith960SampleCaptureChunks() {
+        val rate = 800
+        val payload = "REALTIME 20MS CAPTURE CHUNK REGRESSION".toByteArray(Charsets.UTF_8)
+        val frame = NativeModem.encode(payload, rate)
+        val prefix = FloatArray(31) { 0f }
+        val stream = prefix + frame.samples + FloatArray(1_024)
+        val receiver = org.echocrypt.android.protocol.NativeStreamReceiver(
+            symbolRatesProvider = { setOf(rate) }
+        )
+        val received = ArrayList<org.echocrypt.android.protocol.NativeStreamReceiver.ReceivedFrame>()
+
+        var cursor = 0
+        while (cursor < stream.size) {
+            val end = minOf(stream.size, cursor + 960) // 20 ms @ 48 kHz
+            received += receiver.push(stream.copyOfRange(cursor, end))
+            cursor = end
+        }
+
+        assertEquals(1, received.size)
+        assertTrue(received.single().payload.contentEquals(payload))
+        assertEquals(rate, received.single().symbolRate)
+        assertEquals(31L, received.single().startOffsetSamples)
+        assertEquals(frame.samples.size, received.single().frameSamples)
+    }
+
+    @Test
+    fun streamReceiverDoesNotInvokeTimingRecoveryForSilence() {
+        val receiver = org.echocrypt.android.protocol.NativeStreamReceiver(
+            symbolRatesProvider = { setOf(800) }
+        )
+        repeat(50) {
+            assertTrue(receiver.push(FloatArray(960)).isEmpty())
+        }
+        assertEquals(0L, receiver.timingRecoveryAttemptCount())
+    }
+
 }
 

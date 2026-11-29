@@ -73,7 +73,10 @@ class NativeStreamReceiver(
 
         for (rate in activeRates) {
             val sps = sampleRate / rate
-            val scanStride = maxOf(candidateStride, maxOf(1, sps / 8))
+            // Use finer start-offset steps at high baud rates: the shortest
+            // symbols are more phase-sensitive and otherwise can be skipped by
+            // a coarse candidate grid before the timing-recovery search begins.
+            val scanStride = minOf(candidateStride, maxOf(2, sps / 8))
             val searchRadius = scanStride
             val minimumHeaderSamples = kotlin.math.ceil((64 + 330) * (sps + 1.2)).toInt() + 2
             var cursor = scanCursors[rate] ?: 0

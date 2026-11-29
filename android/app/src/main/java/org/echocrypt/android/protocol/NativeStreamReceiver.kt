@@ -74,7 +74,7 @@ class NativeStreamReceiver(
             val sps = sampleRate / rate
             val scanStride = maxOf(candidateStride, maxOf(1, sps / 8))
             val searchRadius = scanStride
-            val minimumHeaderSamples = (64 + 330) * sps
+            val minimumHeaderSamples = kotlin.math.ceil((64 + 330) * (sps + 1.2)).toInt() + 2
             var cursor = scanCursors[rate] ?: 0
 
             val pending = pendingCandidates[rate]

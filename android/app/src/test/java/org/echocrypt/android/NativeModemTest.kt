@@ -196,7 +196,9 @@ class NativeModemTest {
             val frame = NativeModem.encode(payload, rate)
             val prefix = FloatArray(19) { 0f }
             val receiver = org.echocrypt.android.protocol.NativeStreamReceiver(candidateStride = 8, symbolRatesProvider = { setOf(rate) })
-            val decoded = receiver.push(prefix + frame.samples).single()
+            val decodedFrames = receiver.push(prefix + frame.samples)
+            assertEquals("frame count at $rate baud", 1, decodedFrames.size)
+            val decoded = decodedFrames.single()
             assertTrue("payload mismatch at $rate baud", decoded.payload.contentEquals(payload))
             assertEquals(rate, decoded.symbolRate)
             val startError = kotlin.math.abs(decoded.startOffsetSamples - 19L)

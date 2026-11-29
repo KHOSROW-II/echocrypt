@@ -120,7 +120,12 @@ class NativeStreamReceiver(
 
             // A candidate can be inspected only when its full protected header is present.
             while (buffer.size - cursor >= minimumHeaderSamples + searchRadius + 2) {
-                val confidence = NativeDemodulator.fastSyncConfidence(buffer, cursor, rate)
+                val nominalPeriod = sps.toDouble()
+                val confidence = maxOf(
+                    NativeDemodulator.fastSyncConfidence(buffer, cursor, rate, nominalPeriod),
+                    NativeDemodulator.fastSyncConfidence(buffer, cursor, rate, nominalPeriod - 1.2),
+                    NativeDemodulator.fastSyncConfidence(buffer, cursor, rate, nominalPeriod + 1.2)
+                )
                 if (confidence < prefilterThreshold) {
                     cursor += scanStride
                     continue

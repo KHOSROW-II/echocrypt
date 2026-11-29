@@ -207,7 +207,12 @@ object NativeDemodulator {
     fun frameSampleCount(header: TimedHeader): Int {
         val symbols = frameSymbolCount(header.payloadLength)
         val sps = samplesPerSymbol(header.symbolRate)
-        return (symbols * header.symbolPeriod + 96.0 * header.symbolPeriod / sps).toInt()
+        // Round the estimated source-clock duration. Truncation can lose one
+        // sample when the recovered period is nominal but represented as 31.999…,
+        // leaving a complete ECF3 frame pending until an unrelated later PCM chunk.
+        return kotlin.math.round(
+            symbols * header.symbolPeriod + 96.0 * header.symbolPeriod / sps
+        ).toInt()
     }
 
     private fun frameSymbolCount(payloadLength: Int): Int =

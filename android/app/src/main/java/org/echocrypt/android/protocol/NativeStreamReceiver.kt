@@ -38,6 +38,7 @@ class NativeStreamReceiver(
     private var absoluteBase = 0L
     private val scanCursors = HashMap<Int, Int>()
     private val pendingCandidates = HashMap<Int, PendingCandidate>()
+    private var timingRecoveryAttempts = 0L
 
     init {
         require(candidateStride in 1..240)
@@ -125,6 +126,7 @@ class NativeStreamReceiver(
                     continue
                 }
 
+                timingRecoveryAttempts++
                 val header = try {
                     NativeDemodulator.acquireHeaderWithTimingRecovery(
                         samples = buffer,
@@ -233,6 +235,9 @@ class NativeStreamReceiver(
 
     fun activeSymbolRates(): List<Int> =
         symbolRatesProvider().filter { it in supportedRates }.distinct().sortedDescending()
+
+    @Synchronized
+    internal fun timingRecoveryAttemptCount(): Long = timingRecoveryAttempts
 
     @Synchronized
     fun bufferedSamples(): Int = buffer.size

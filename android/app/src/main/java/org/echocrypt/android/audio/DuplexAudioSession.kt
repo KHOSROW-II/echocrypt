@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.os.SystemClock
 import org.echocrypt.android.EchocryptSettings
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.NoiseSuppressor
@@ -33,8 +34,13 @@ class DuplexAudioSession(
     }
 
     private val running = AtomicBoolean(false)
-    private data class PlaybackItem(val samples: ShortArray, val onPlayed: (() -> Unit)?)
+    private data class PlaybackItem(
+        val samples: ShortArray,
+        val onPlayed: (() -> Unit)?,
+        val enqueuedAtMs: Long
+    )
     private val playbackQueue = ArrayBlockingQueue<PlaybackItem>(QUEUE_CAPACITY)
+    private val playbackSequence = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var openedOutput: AudioOutputFactory.OpenedTrack? = null
     @Volatile private var recorder: AudioRecord? = null
     @Volatile private var track: AudioTrack? = null
@@ -119,7 +125,7 @@ class DuplexAudioSession(
         val pcm = ShortArray(samples.size) { i ->
             (samples[i].coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort()
         }
-        return playbackQueue.offer(PlaybackItem(pcm, onPlayed))
+        return playbackQueue.offer(PlaybackItem(pcm, onPlayed, SystemClock.elapsedRealtime()))
     }
 
     private fun captureLoop(input: AudioRecord) {
@@ -146,7 +152,6 @@ class DuplexAudioSession(
     }
 
     private fun playbackLoop(output: AudioTrack) {
-        var submittedFrames = 0L
         try {
             while (running.get() && !Thread.currentThread().isInterrupted) {
                 val item = playbackQueue.poll(100, TimeUnit.MILLISECONDS) ?: continue
@@ -154,28 +159,98 @@ class DuplexAudioSession(
                 val converted = AudioOutputFactory.convertPcm16(
                     item.samples, opened.sampleRate, opened.channelCount, RATE
                 )
+                val frameCount = converted.size / opened.channelCount
+                check(frameCount > 0) { "Converted audio frame is empty" }
+
+                val frameId = playbackSequence.incrementAndGet()
+                val playbackHeadAtStart = output.playbackHeadPosition
+                val expectedDurationMs = frameCount.toLong() * 1_000L / opened.sampleRate
+                val deadline = SystemClock.elapsedRealtime() + expectedDurationMs + 3_000L
+                val writeChunkSamples = maxOf(
+                    opened.channelCount,
+                    (opened.sampleRate / 50) * opened.channelCount
+                )
                 var offset = 0
+                var playbackStartedAtMs: Long? = null
+
+                // Submit approximately 20 ms blocks and inspect the hardware playback
+                // head between writes. A successful write is not proof of audibility.
                 while (offset < converted.size && running.get()) {
-                    val written = output.write(converted, offset, converted.size - offset, AudioTrack.WRITE_BLOCKING)
-                    check(written > 0) { "Duplex AudioTrack write failed: $written" }
+                    val requested = minOf(writeChunkSamples, converted.size - offset)
+                    val written = output.write(
+                        converted, offset, requested, AudioTrack.WRITE_BLOCKING
+                    )
+                    check(written > 0) { "Duplex AudioTrack write failed: " + written }
                     offset += written
-                }
-                submittedFrames += (converted.size / opened.channelCount).toLong()
-                if (running.get() && item.onPlayed != null) {
-                    val deadline = System.currentTimeMillis() +
-                        (converted.size.toLong() * 1000L / opened.channelCount / opened.sampleRate) + 2_000L
-                    while (running.get() && output.playbackHeadPosition.toLong() < submittedFrames &&
-                        System.currentTimeMillis() < deadline) Thread.sleep(10)
-                    check(output.playbackHeadPosition.toLong() >= submittedFrames) {
-                        "Audio playback completion timed out"
+
+                    if (playbackStartedAtMs == null &&
+                        playedFramesSince(output, playbackHeadAtStart) > 0L) {
+                        playbackStartedAtMs = SystemClock.elapsedRealtime()
+                        org.echocrypt.android.AppEventLog.record(
+                            "AUDIO_TX_PLAYBACK_STARTED",
+                            "frameId=" + frameId +
+                                " queuedMs=" + (playbackStartedAtMs - item.enqueuedAtMs) +
+                                " frames=" + frameCount +
+                                " outputRate=" + opened.sampleRate +
+                                " channels=" + opened.channelCount
+                        )
                     }
-                    item.onPlayed.invoke()
                 }
+
+                while (running.get() &&
+                    playedFramesSince(output, playbackHeadAtStart) < frameCount.toLong() &&
+                    SystemClock.elapsedRealtime() < deadline) {
+                    if (playbackStartedAtMs == null &&
+                        playedFramesSince(output, playbackHeadAtStart) > 0L) {
+                        playbackStartedAtMs = SystemClock.elapsedRealtime()
+                        org.echocrypt.android.AppEventLog.record(
+                            "AUDIO_TX_PLAYBACK_STARTED",
+                            "frameId=" + frameId +
+                                " queuedMs=" + (playbackStartedAtMs - item.enqueuedAtMs) +
+                                " frames=" + frameCount +
+                                " outputRate=" + opened.sampleRate +
+                                " channels=" + opened.channelCount
+                        )
+                    }
+                    Thread.sleep(5)
+                }
+
+                val playedFrames = playedFramesSince(output, playbackHeadAtStart)
+                check(playedFrames >= frameCount.toLong()) {
+                    "Audio playback completion timed out: played=" + playedFrames +
+                        " expected=" + frameCount
+                }
+                val finishedAtMs = SystemClock.elapsedRealtime()
+                if (playbackStartedAtMs == null) {
+                    playbackStartedAtMs = finishedAtMs
+                    org.echocrypt.android.AppEventLog.record(
+                        "AUDIO_TX_PLAYBACK_STARTED",
+                        "frameId=" + frameId +
+                            " queuedMs=" + (playbackStartedAtMs - item.enqueuedAtMs) +
+                            " frames=" + frameCount +
+                            " outputRate=" + opened.sampleRate +
+                            " channels=" + opened.channelCount +
+                            " startObservedAfterSubmission=true"
+                    )
+                }
+                org.echocrypt.android.AppEventLog.record(
+                    "AUDIO_TX_PLAYBACK_FINISHED",
+                    "frameId=" + frameId +
+                        " wallMs=" + (finishedAtMs - item.enqueuedAtMs) +
+                        " observedPlaybackMs=" + (finishedAtMs - playbackStartedAtMs) +
+                        " expectedPlaybackMs=" + expectedDurationMs +
+                        " playedFrames=" + playedFrames
+                )
+                item.onPlayed?.invoke()
             }
         } catch (e: Exception) {
             if (running.get()) onError(e.message ?: "Duplex playback failed")
         }
     }
+
+    /** Unsigned playback-head distance, safe across the 32-bit counter wrap. */
+    private fun playedFramesSince(output: AudioTrack, startPosition: Int): Long =
+        ((output.playbackHeadPosition - startPosition).toLong() and 0xffff_ffffL)
 
     @Synchronized
     fun stop() {

@@ -199,7 +199,7 @@ class NativeModemTest {
             val decoded = receiver.push(prefix + frame.samples).single()
             assertTrue("payload mismatch at $rate baud", decoded.payload.contentEquals(payload))
             assertEquals(rate, decoded.symbolRate)
-            assertEquals(19L, decoded.startOffsetSamples)
+            assertEquals("rate=$rate start offset", 19L, decoded.startOffsetSamples)
         }
     }
 
@@ -226,7 +226,7 @@ class NativeModemTest {
         assertEquals(1, received.size)
         assertTrue(received.single().payload.contentEquals(payload))
         assertEquals(rate, received.single().symbolRate)
-        assertEquals(31L, received.single().startOffsetSamples)
+        assertEquals("800-baud start offset", 31L, received.single().startOffsetSamples)
         assertEquals(frame.samples.size, received.single().frameSamples)
     }
 

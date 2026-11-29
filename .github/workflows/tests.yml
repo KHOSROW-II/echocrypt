@@ -114,6 +114,15 @@ jobs:
       - name: Run Android unit tests and assemble debug APK
         run: gradle -p android testDebugUnitTest assembleDebug
 
+      - name: Upload Android unit-test report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-unit-test-report
+          path: android/app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Prepare Android CI artifact
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         run: |

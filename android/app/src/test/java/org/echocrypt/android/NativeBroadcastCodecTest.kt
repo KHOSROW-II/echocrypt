@@ -38,15 +38,17 @@ class NativeBroadcastCodecTest {
         assertNull(assembler.accept(first))
     }
 
-    @Test fun leavingAndRejoiningIgnoresCompletionFromThePreviousRoom() {
+    @Test fun leavingAndRejoiningCancelsOldRoomAudioAndIgnoresStaleCompletion() {
         val callbacks = mutableListOf<() -> Unit>()
         var queueCalls = 0
+        var cancelCalls = 0
         val transport = org.echocrypt.android.protocol.NativeBroadcastTransport(
             enqueueAudio = { _, callback ->
                 queueCalls++
                 callbacks += callback
                 true
             },
+            cancelAudioPlayback = { cancelCalls++; 1 },
             onTextReceived = { _, _ -> },
             onError = { throw AssertionError(it) },
             onStateChanged = { }
@@ -54,7 +56,10 @@ class NativeBroadcastCodecTest {
         transport.join()
         transport.sendText("old room")
         assertEquals(1, queueCalls)
+        assertTrue(transport.isSending)
         transport.leave()
+        assertEquals(1, cancelCalls)
+        assertEquals(false, transport.isSending)
 
         transport.join()
         transport.sendText("new room")
@@ -64,7 +69,45 @@ class NativeBroadcastCodecTest {
         assertEquals(2, queueCalls)
         callbacks[1].invoke()
         assertEquals(2, queueCalls)
+        assertEquals(false, transport.isSending)
         transport.leave()
+    }
+
+    @Test fun cancelSendStopsTheActiveFileQueueWithoutLeavingTheRoom() {
+        val callbacks = mutableListOf<() -> Unit>()
+        var queueCalls = 0
+        var cancelCalls = 0
+        val source = File.createTempFile("echocrypt-broadcast-cancel", ".bin")
+        try {
+            source.writeBytes(ByteArray(1_200) { it.toByte() })
+            val transport = org.echocrypt.android.protocol.NativeBroadcastTransport(
+                enqueueAudio = { _, callback ->
+                    queueCalls++
+                    callbacks += callback
+                    true
+                },
+                cancelAudioPlayback = { cancelCalls++; 1 },
+                onTextReceived = { _, _ -> },
+                onError = { throw AssertionError(it) },
+                onStateChanged = { }
+            )
+            transport.join()
+            transport.sendFile(source, "cancel-me.bin")
+            assertEquals(1, queueCalls) // metadata frame is waiting for playback
+            assertTrue(transport.isSending)
+
+            assertTrue(transport.cancelSend())
+            assertEquals(1, cancelCalls)
+            assertEquals(false, transport.isSending)
+            assertTrue(transport.isJoined)
+
+            callbacks.single().invoke() // completion from cancelled frame is stale
+            assertEquals(1, queueCalls) // no file chunk may be queued after cancellation
+            assertEquals(false, transport.cancelSend())
+            transport.leave()
+        } finally {
+            source.delete()
+        }
     }
 
     @Test fun rejectsCorruptedBroadcastPacket() {

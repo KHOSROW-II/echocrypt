@@ -72,8 +72,20 @@ class MainActivity : ComponentActivity() {
     )
     private val streamReceiver = NativeStreamReceiver(symbolRatesProvider = {
         val configured = mutableSetOf<Int>()
-        if (::settingsStore.isInitialized) configured.add(settingsStore.load().broadcastSymbolRate)
-        if (::directTransport.isInitialized) configured.add(directTransport.receiveSymbolRate)
+        if (::broadcastTransport.isInitialized && broadcastTransport.isJoined &&
+            ::settingsStore.isInitialized) {
+            configured.add(settingsStore.load().broadcastSymbolRate)
+        }
+        if (::directTransport.isInitialized && directTransport.isActive) {
+            configured.add(directTransport.receiveSymbolRate)
+        }
+        // Preserve selected profiles for diagnostics/idle acquisition, but avoid
+        // scanning unrelated rates while a real transport is active.
+        if (configured.isEmpty() && ::settingsStore.isInitialized) {
+            val settings = settingsStore.load()
+            configured.add(settings.broadcastSymbolRate)
+            configured.add(settings.directSymbolRate)
+        }
         if (configured.isEmpty()) setOf(800) else configured
     })
     // These fields are owned by the single receive worker.
@@ -318,6 +330,16 @@ class MainActivity : ComponentActivity() {
                                 streamReceiver.reset()
                                 sequenceGuard.reset()
                                 decoderGeneration = generation
+                                if (sequence != 1L) {
+                                    // The queue may have evicted the first PCM task before
+                                    // the worker received any sequence baseline.
+                                    sequenceGuard.requiresReset(sequence)
+                                    AppEventLog.record(
+                                        "AUDIO_RX_INITIAL_CHUNKS_DROPPED",
+                                        "firstAcceptedSequence=" + sequence +
+                                            " totalDropped=" + receiveDroppedChunks.get()
+                                    )
+                                }
                             }
                             if (sequenceGuard.requiresReset(sequence)) {
                                 streamReceiver.reset()

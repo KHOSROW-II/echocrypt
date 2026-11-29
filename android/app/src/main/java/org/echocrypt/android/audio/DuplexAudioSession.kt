@@ -37,10 +37,15 @@ class DuplexAudioSession(
     private data class PlaybackItem(
         val samples: ShortArray,
         val onPlayed: (() -> Unit)?,
-        val enqueuedAtMs: Long
+        val enqueuedAtMs: Long,
+        val groupId: String?,
+        val cancelled: AtomicBoolean = AtomicBoolean(false)
     )
     private val playbackQueue = ArrayBlockingQueue<PlaybackItem>(QUEUE_CAPACITY)
     private val playbackSequence = java.util.concurrent.atomic.AtomicLong(0L)
+    private val playbackStateLock = Any()
+    private val playbackOutputLock = Any()
+    @Volatile private var activePlaybackItem: PlaybackItem? = null
     @Volatile private var openedOutput: AudioOutputFactory.OpenedTrack? = null
     @Volatile private var recorder: AudioRecord? = null
     @Volatile private var track: AudioTrack? = null
@@ -119,13 +124,83 @@ class DuplexAudioSession(
         AudioFormat.ENCODING_PCM_16BIT, bufferBytes
     )
 
-    /** Queue already-modulated PCM for playback. Returns false when the bounded queue is full. */
-    fun enqueuePlayback(samples: FloatArray, onPlayed: (() -> Unit)? = null): Boolean {
+    /**
+     * Queue already-modulated PCM for playback. A group lets its owner cancel only
+     * its own queued/current audio without flushing another transport's work.
+     */
+    fun enqueuePlayback(
+        samples: FloatArray,
+        onPlayed: (() -> Unit)? = null,
+        groupId: String? = null
+    ): Boolean {
         if (!running.get() || samples.isEmpty()) return false
         val pcm = ShortArray(samples.size) { i ->
             (samples[i].coerceIn(-1f, 1f) * Short.MAX_VALUE).toInt().toShort()
         }
-        return playbackQueue.offer(PlaybackItem(pcm, onPlayed, SystemClock.elapsedRealtime()))
+        synchronized(playbackStateLock) {
+            if (!running.get()) return false
+            return playbackQueue.offer(
+                PlaybackItem(pcm, onPlayed, SystemClock.elapsedRealtime(), groupId)
+            )
+        }
+    }
+
+    /**
+     * Remove all queued PCM for one owner and interrupt its active frame. The
+     * AudioTrack buffer is flushed only when that owner's frame is currently
+     * playing; queued frames belonging to other owners remain in the app queue.
+     */
+    fun cancelPlaybackGroup(groupId: String): Int {
+        require(groupId.isNotBlank()) { "Playback group ID cannot be blank" }
+        var removedQueued = 0
+        var cancelledActive = false
+        synchronized(playbackStateLock) {
+            val matching = playbackQueue.filter { it.groupId == groupId }
+            matching.forEach { item ->
+                item.cancelled.set(true)
+                if (playbackQueue.remove(item)) removedQueued++
+            }
+
+            val active = activePlaybackItem?.takeIf { it.groupId == groupId }
+            if (active != null) {
+                active.cancelled.set(true)
+                cancelledActive = true
+                synchronized(playbackOutputLock) {
+                    val output = track
+                    if (running.get() && output?.state == AudioTrack.STATE_INITIALIZED) {
+                        runCatching {
+                            if (output.playState == AudioTrack.PLAYSTATE_PLAYING) output.pause()
+                            output.flush()
+                            if (running.get()) output.play()
+                        }.onFailure {
+                            org.echocrypt.android.AppEventLog.record(
+                                "AUDIO_TX_CANCEL_FLUSH_ERROR",
+                                "group=" + groupId + " message=" + (it.message ?: it.javaClass.simpleName)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val total = removedQueued + if (cancelledActive) 1 else 0
+        if (total > 0) {
+            org.echocrypt.android.AppEventLog.record(
+                "AUDIO_TX_GROUP_CANCELLED",
+                "group=" + groupId + " queued=" + removedQueued + " active=" + cancelledActive
+            )
+        }
+        return total
+    }
+
+    private fun takeNextPlaybackItem(): PlaybackItem? {
+        while (running.get() && !Thread.currentThread().isInterrupted) {
+            val item = synchronized(playbackStateLock) {
+                playbackQueue.poll()?.also { activePlaybackItem = it }
+            }
+            if (item != null) return item
+            Thread.sleep(20)
+        }
+        return null
     }
 
     private fun captureLoop(input: AudioRecord) {
@@ -154,94 +229,117 @@ class DuplexAudioSession(
     private fun playbackLoop(output: AudioTrack) {
         try {
             while (running.get() && !Thread.currentThread().isInterrupted) {
-                val item = playbackQueue.poll(100, TimeUnit.MILLISECONDS) ?: continue
-                val opened = checkNotNull(openedOutput) { "Audio output format is unavailable" }
-                val converted = AudioOutputFactory.convertPcm16(
-                    item.samples, opened.sampleRate, opened.channelCount, RATE
-                )
-                val frameCount = converted.size / opened.channelCount
-                check(frameCount > 0) { "Converted audio frame is empty" }
-
-                val frameId = playbackSequence.incrementAndGet()
-                val playbackHeadAtStart = output.playbackHeadPosition
-                val expectedDurationMs = frameCount.toLong() * 1_000L / opened.sampleRate
-                val deadline = SystemClock.elapsedRealtime() + expectedDurationMs + 3_000L
-                val writeChunkSamples = maxOf(
-                    opened.channelCount,
-                    (opened.sampleRate / 50) * opened.channelCount
-                )
-                var offset = 0
-                var playbackStartedAtMs: Long? = null
-
-                // Submit approximately 20 ms blocks and inspect the hardware playback
-                // head between writes. A successful write is not proof of audibility.
-                while (offset < converted.size && running.get()) {
-                    val requested = minOf(writeChunkSamples, converted.size - offset)
-                    val written = output.write(
-                        converted, offset, requested, AudioTrack.WRITE_BLOCKING
+                val item = takeNextPlaybackItem() ?: break
+                try {
+                    if (item.cancelled.get()) continue
+                    val opened = checkNotNull(openedOutput) { "Audio output format is unavailable" }
+                    val converted = AudioOutputFactory.convertPcm16(
+                        item.samples, opened.sampleRate, opened.channelCount, RATE
                     )
-                    check(written > 0) { "Duplex AudioTrack write failed: " + written }
-                    offset += written
+                    val frameCount = converted.size / opened.channelCount
+                    check(frameCount > 0) { "Converted audio frame is empty" }
 
-                    if (playbackStartedAtMs == null &&
-                        playedFramesSince(output, playbackHeadAtStart) > 0L) {
-                        playbackStartedAtMs = SystemClock.elapsedRealtime()
+                    val frameId = playbackSequence.incrementAndGet()
+                    val playbackHeadAtStart = output.playbackHeadPosition
+                    val expectedDurationMs = frameCount.toLong() * 1_000L / opened.sampleRate
+                    val deadline = SystemClock.elapsedRealtime() + expectedDurationMs + 3_000L
+                    val writeChunkSamples = maxOf(
+                        opened.channelCount,
+                        (opened.sampleRate / 50) * opened.channelCount
+                    )
+                    var offset = 0
+                    var playbackStartedAtMs: Long? = null
+
+                    while (offset < converted.size && running.get() && !item.cancelled.get()) {
+                        val written = synchronized(playbackOutputLock) {
+                            if (!running.get() || item.cancelled.get()) null
+                            else output.write(
+                                converted,
+                                offset,
+                                minOf(writeChunkSamples, converted.size - offset),
+                                AudioTrack.WRITE_BLOCKING
+                            )
+                        } ?: break
+                        check(written > 0) { "Duplex AudioTrack write failed: " + written }
+                        offset += written
+
+                        if (playbackStartedAtMs == null &&
+                            playedFramesSince(output, playbackHeadAtStart) > 0L) {
+                            playbackStartedAtMs = SystemClock.elapsedRealtime()
+                            org.echocrypt.android.AppEventLog.record(
+                                "AUDIO_TX_PLAYBACK_STARTED",
+                                "frameId=" + frameId +
+                                    " group=" + (item.groupId ?: "default") +
+                                    " queuedMs=" + (playbackStartedAtMs - item.enqueuedAtMs) +
+                                    " frames=" + frameCount +
+                                    " outputRate=" + opened.sampleRate +
+                                    " channels=" + opened.channelCount
+                            )
+                        }
+                    }
+
+                    while (running.get() && !item.cancelled.get() &&
+                        playedFramesSince(output, playbackHeadAtStart) < frameCount.toLong() &&
+                        SystemClock.elapsedRealtime() < deadline) {
+                        if (playbackStartedAtMs == null &&
+                            playedFramesSince(output, playbackHeadAtStart) > 0L) {
+                            playbackStartedAtMs = SystemClock.elapsedRealtime()
+                            org.echocrypt.android.AppEventLog.record(
+                                "AUDIO_TX_PLAYBACK_STARTED",
+                                "frameId=" + frameId +
+                                    " group=" + (item.groupId ?: "default") +
+                                    " queuedMs=" + (playbackStartedAtMs - item.enqueuedAtMs) +
+                                    " frames=" + frameCount +
+                                    " outputRate=" + opened.sampleRate +
+                                    " channels=" + opened.channelCount
+                            )
+                        }
+                        Thread.sleep(5)
+                    }
+
+                    if (item.cancelled.get()) {
+                        org.echocrypt.android.AppEventLog.record(
+                            "AUDIO_TX_PLAYBACK_CANCELLED",
+                            "frameId=" + frameId + " group=" + (item.groupId ?: "default") +
+                                " writtenSamples=" + offset + " totalSamples=" + converted.size
+                        )
+                        continue
+                    }
+
+                    val playedFrames = playedFramesSince(output, playbackHeadAtStart)
+                    check(playedFrames >= frameCount.toLong()) {
+                        "Audio playback completion timed out: played=" + playedFrames +
+                            " expected=" + frameCount
+                    }
+                    val finishedAtMs = SystemClock.elapsedRealtime()
+                    if (playbackStartedAtMs == null) {
+                        playbackStartedAtMs = finishedAtMs
                         org.echocrypt.android.AppEventLog.record(
                             "AUDIO_TX_PLAYBACK_STARTED",
                             "frameId=" + frameId +
+                                " group=" + (item.groupId ?: "default") +
                                 " queuedMs=" + (playbackStartedAtMs - item.enqueuedAtMs) +
                                 " frames=" + frameCount +
                                 " outputRate=" + opened.sampleRate +
-                                " channels=" + opened.channelCount
+                                " channels=" + opened.channelCount +
+                                " startObservedAfterSubmission=true"
                         )
                     }
-                }
-
-                while (running.get() &&
-                    playedFramesSince(output, playbackHeadAtStart) < frameCount.toLong() &&
-                    SystemClock.elapsedRealtime() < deadline) {
-                    if (playbackStartedAtMs == null &&
-                        playedFramesSince(output, playbackHeadAtStart) > 0L) {
-                        playbackStartedAtMs = SystemClock.elapsedRealtime()
-                        org.echocrypt.android.AppEventLog.record(
-                            "AUDIO_TX_PLAYBACK_STARTED",
-                            "frameId=" + frameId +
-                                " queuedMs=" + (playbackStartedAtMs - item.enqueuedAtMs) +
-                                " frames=" + frameCount +
-                                " outputRate=" + opened.sampleRate +
-                                " channels=" + opened.channelCount
-                        )
-                    }
-                    Thread.sleep(5)
-                }
-
-                val playedFrames = playedFramesSince(output, playbackHeadAtStart)
-                check(playedFrames >= frameCount.toLong()) {
-                    "Audio playback completion timed out: played=" + playedFrames +
-                        " expected=" + frameCount
-                }
-                val finishedAtMs = SystemClock.elapsedRealtime()
-                if (playbackStartedAtMs == null) {
-                    playbackStartedAtMs = finishedAtMs
                     org.echocrypt.android.AppEventLog.record(
-                        "AUDIO_TX_PLAYBACK_STARTED",
+                        "AUDIO_TX_PLAYBACK_FINISHED",
                         "frameId=" + frameId +
-                            " queuedMs=" + (playbackStartedAtMs - item.enqueuedAtMs) +
-                            " frames=" + frameCount +
-                            " outputRate=" + opened.sampleRate +
-                            " channels=" + opened.channelCount +
-                            " startObservedAfterSubmission=true"
+                            " group=" + (item.groupId ?: "default") +
+                            " wallMs=" + (finishedAtMs - item.enqueuedAtMs) +
+                            " observedPlaybackMs=" + (finishedAtMs - playbackStartedAtMs) +
+                            " expectedPlaybackMs=" + expectedDurationMs +
+                            " playedFrames=" + playedFrames
                     )
+                    item.onPlayed?.invoke()
+                } finally {
+                    synchronized(playbackStateLock) {
+                        if (activePlaybackItem === item) activePlaybackItem = null
+                    }
                 }
-                org.echocrypt.android.AppEventLog.record(
-                    "AUDIO_TX_PLAYBACK_FINISHED",
-                    "frameId=" + frameId +
-                        " wallMs=" + (finishedAtMs - item.enqueuedAtMs) +
-                        " observedPlaybackMs=" + (finishedAtMs - playbackStartedAtMs) +
-                        " expectedPlaybackMs=" + expectedDurationMs +
-                        " playedFrames=" + playedFrames
-                )
-                item.onPlayed?.invoke()
             }
         } catch (e: Exception) {
             if (running.get()) onError(e.message ?: "Duplex playback failed")
@@ -255,7 +353,11 @@ class DuplexAudioSession(
     @Synchronized
     fun stop() {
         if (!running.getAndSet(false) && recorder == null && track == null) return
-        playbackQueue.clear()
+        synchronized(playbackStateLock) {
+            playbackQueue.forEach { it.cancelled.set(true) }
+            playbackQueue.clear()
+            activePlaybackItem?.cancelled?.set(true)
+        }
 
         val capture = captureThread
         val playback = playbackThread

@@ -196,7 +196,8 @@ class NativeModemTest {
             val frame = NativeModem.encode(payload, rate)
             val prefix = FloatArray(19) { 0f }
             val receiver = org.echocrypt.android.protocol.NativeStreamReceiver(candidateStride = 8, symbolRatesProvider = { setOf(rate) })
-            val decodedFrames = receiver.push(prefix + frame.samples)
+            // A live capture stream continues after the frame's trailing guard.
+            val decodedFrames = receiver.push(prefix + frame.samples + FloatArray(960))
             assertEquals(
                 "frame count at $rate baud; timingAttempts=${receiver.timingRecoveryAttemptCount()}; buffered=${receiver.bufferedSamples()}",
                 1,
@@ -231,6 +232,8 @@ class NativeModemTest {
         val header = NativeDemodulator.acquireHeaderWithTimingRecovery(
             stream, candidateStart, searchRadius = 8, symbolRate = rate
         )
+        assertEquals("1500-baud recovered period", 32.0, header.symbolPeriod, 0.05)
+        assertEquals(frame.samples.size, NativeDemodulator.frameSampleCount(header))
         val decoded = NativeDemodulator.decodeWithTimingRecovery(stream, header)
         assertTrue(decoded.payload.contentEquals(payload))
     }

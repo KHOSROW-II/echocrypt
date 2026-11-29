@@ -197,7 +197,11 @@ class NativeModemTest {
             val prefix = FloatArray(19) { 0f }
             val receiver = org.echocrypt.android.protocol.NativeStreamReceiver(candidateStride = 8, symbolRatesProvider = { setOf(rate) })
             val decodedFrames = receiver.push(prefix + frame.samples)
-            assertEquals("frame count at $rate baud", 1, decodedFrames.size)
+            assertEquals(
+                "frame count at $rate baud; timingAttempts=${receiver.timingRecoveryAttemptCount()}; buffered=${receiver.bufferedSamples()}",
+                1,
+                decodedFrames.size
+            )
             val decoded = decodedFrames.single()
             assertTrue("payload mismatch at $rate baud", decoded.payload.contentEquals(payload))
             assertEquals(rate, decoded.symbolRate)
@@ -209,6 +213,27 @@ class NativeModemTest {
         }
     }
 
+
+    @Test
+    fun timedDemodulatorAcquiresAndDecodes1500BaudWithOffsetPreamble() {
+        val rate = 1_500
+        val payload = "HIGH BAUD TIMING RECOVERY".toByteArray(Charsets.UTF_8)
+        val frame = NativeModem.encode(payload, rate)
+        val prefix = FloatArray(19) { 0f }
+        val stream = prefix + frame.samples
+        val candidateStart = 16
+        val confidence = maxOf(
+            NativeDemodulator.fastSyncConfidence(stream, candidateStart, rate, 30.8),
+            NativeDemodulator.fastSyncConfidence(stream, candidateStart, rate, 32.0),
+            NativeDemodulator.fastSyncConfidence(stream, candidateStart, rate, 33.2)
+        )
+        assertTrue("1500-baud fast sync confidence=$confidence", confidence >= 0.22)
+        val header = NativeDemodulator.acquireHeaderWithTimingRecovery(
+            stream, candidateStart, searchRadius = 8, symbolRate = rate
+        )
+        val decoded = NativeDemodulator.decodeWithTimingRecovery(stream, header)
+        assertTrue(decoded.payload.contentEquals(payload))
+    }
 
     @Test
     fun streamReceiverDecodesBroadcastAt800BaudWith960SampleCaptureChunks() {

@@ -81,22 +81,33 @@ object NativeDemodulator {
      * per baud rate so the highest carrier remains safely resolved without doing
      * a full-rate correlator for every possible start offset.
      */
-    fun fastSyncConfidence(samples: FloatArray, startSample: Int, symbolRate: Int = 200): Double {
+    fun fastSyncConfidence(
+        samples: FloatArray,
+        startSample: Int,
+        symbolRate: Int = 200,
+        symbolPeriod: Double = samplesPerSymbol(symbolRate).toDouble()
+    ): Double {
         require(startSample >= 0)
+        require(symbolPeriod > 0.0)
         val table = toneTable(symbolRate)
         val sps = table.samplesPerSymbol
-        require(samples.size - startSample >= SYNC_SYMBOLS * sps)
-        // Keep enough samples to resolve the highest carrier without doing a full
-        // 48-point correlation for every symbol at the faster modem profiles.
+        val requiredSamples = kotlin.math.ceil(SYNC_SYMBOLS * symbolPeriod).toInt() + 2
+        if (samples.size - startSample < requiredSamples) return Double.NEGATIVE_INFINITY
+        // Keep enough samples to resolve the highest carrier, while reducing the
+        // per-candidate work at the fast profiles.
         val pointsPerSymbol = maxOf(8, kotlin.math.ceil(2.5 * SPACE_HZ / symbolRate).toInt())
         val stride = maxOf(1, sps / pointsPerSymbol)
         var score = 0.0
         for (index in 0 until SYNC_SYMBOLS) {
-            val offset = startSample + index * sps
+            val base = startSample + index * symbolPeriod
             var markI = 0.0; var markQ = 0.0
             var spaceI = 0.0; var spaceQ = 0.0
             for (sample in 0 until sps step stride) {
-                val value = samples[offset + sample].toDouble()
+                val position = base + sample * symbolPeriod / sps
+                val left = position.toInt()
+                if (left + 1 >= samples.size) return Double.NEGATIVE_INFINITY
+                val fraction = position - left
+                val value = (samples[left] * (1.0 - fraction) + samples[left + 1] * fraction).toDouble()
                 markI += value * table.markCos[sample]; markQ += value * table.markSin[sample]
                 spaceI += value * table.spaceCos[sample]; spaceQ += value * table.spaceSin[sample]
             }

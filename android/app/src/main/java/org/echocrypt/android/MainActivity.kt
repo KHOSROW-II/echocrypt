@@ -105,6 +105,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var settingsStore: EchocryptSettingsStore
     @Volatile private var lastLoggedDirectStatus = ""
     private var broadcastJoined by mutableStateOf(false)
+    private var broadcastSending by mutableStateOf(false)
     private var broadcastStatus by mutableStateOf("NOT JOINED")
     private var broadcastError by mutableStateOf<String?>(null)
     private val broadcastMessages = mutableStateListOf<String>()
@@ -161,8 +162,12 @@ class MainActivity : ComponentActivity() {
             } }
         )
         broadcastTransport = NativeBroadcastTransport(
-            enqueueAudio = { samples, onPlayed -> duplexSession?.enqueuePlayback(samples, onPlayed) == true },
+            enqueueAudio = { samples, onPlayed ->
+                duplexSession?.enqueuePlayback(samples, onPlayed, groupId = "broadcast") == true
+            },
+            cancelAudioPlayback = { duplexSession?.cancelPlaybackGroup("broadcast") ?: 0 },
             symbolRateProvider = { settingsStore.load().broadcastSymbolRate },
+            onSendStateChanged = { value -> runOnUiThread { broadcastSending = value } },
             onTextReceived = { sender, text -> runOnUiThread { addBroadcastMessage(sender + ": " + text) } },
             onError = { value ->
                 AppEventLog.record("BROADCAST_ERROR", value)
@@ -721,6 +726,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     broadcastJoined = broadcastJoined,
+                    broadcastSending = broadcastSending,
                     broadcastAudioReady = listening,
                     broadcastMessages = broadcastMessages.toList(),
                     broadcastStatus = broadcastStatus,
@@ -739,6 +745,7 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onLeaveBroadcast = { executor.execute { broadcastTransport.leave() } },
+                    onCancelBroadcastSend = { executor.execute { broadcastTransport.cancelSend() } },
                     onSendBroadcast = { message ->
                         executor.execute {
                             try {

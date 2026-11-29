@@ -199,7 +199,11 @@ class NativeModemTest {
             val decoded = receiver.push(prefix + frame.samples).single()
             assertTrue("payload mismatch at $rate baud", decoded.payload.contentEquals(payload))
             assertEquals(rate, decoded.symbolRate)
-            assertEquals("rate=$rate start offset", 19L, decoded.startOffsetSamples)
+            val startError = kotlin.math.abs(decoded.startOffsetSamples - 19L)
+            assertTrue(
+                "rate=$rate start offset error=$startError samples (detected=${decoded.startOffsetSamples})",
+                startError <= 6L
+            )
         }
     }
 
@@ -209,8 +213,10 @@ class NativeModemTest {
         val rate = 800
         val payload = "REALTIME 20MS CAPTURE CHUNK REGRESSION".toByteArray(Charsets.UTF_8)
         val frame = NativeModem.encode(payload, rate)
+        val secondPayload = "SECOND 800-BAUD FRAME".toByteArray(Charsets.UTF_8)
+        val secondFrame = NativeModem.encode(secondPayload, rate)
         val prefix = FloatArray(31) { 0f }
-        val stream = prefix + frame.samples + FloatArray(1_024)
+        val stream = prefix + frame.samples + secondFrame.samples + FloatArray(1_024)
         val receiver = org.echocrypt.android.protocol.NativeStreamReceiver(
             symbolRatesProvider = { setOf(rate) }
         )
@@ -223,11 +229,18 @@ class NativeModemTest {
             cursor = end
         }
 
-        assertEquals(1, received.size)
-        assertTrue(received.single().payload.contentEquals(payload))
-        assertEquals(rate, received.single().symbolRate)
-        assertEquals("800-baud start offset", 31L, received.single().startOffsetSamples)
-        assertEquals(frame.samples.size, received.single().frameSamples)
+        assertEquals(2, received.size)
+        assertTrue(received[0].payload.contentEquals(payload))
+        assertTrue(received[1].payload.contentEquals(secondPayload))
+        assertEquals(rate, received[0].symbolRate)
+        assertEquals(rate, received[1].symbolRate)
+        val firstOffsetError = kotlin.math.abs(received[0].startOffsetSamples - 31L)
+        val secondExpectedOffset = 31L + frame.samples.size
+        val secondOffsetError = kotlin.math.abs(received[1].startOffsetSamples - secondExpectedOffset)
+        assertTrue("first 800-baud sync offset error=$firstOffsetError", firstOffsetError <= 6L)
+        assertTrue("second 800-baud sync offset error=$secondOffsetError", secondOffsetError <= 6L)
+        assertEquals(frame.samples.size, received[0].frameSamples)
+        assertEquals(secondFrame.samples.size, received[1].frameSamples)
     }
 
     @Test

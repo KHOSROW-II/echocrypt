@@ -207,12 +207,15 @@ object NativeDemodulator {
     fun frameSampleCount(header: TimedHeader): Int {
         val symbols = frameSymbolCount(header.payloadLength)
         val sps = samplesPerSymbol(header.symbolRate)
-        // Round the estimated source-clock duration. Truncation can lose one
-        // sample when the recovered period is nominal but represented as 31.999…,
-        // leaving a complete ECF3 frame pending until an unrelated later PCM chunk.
-        return kotlin.math.round(
-            symbols * header.symbolPeriod + 96.0 * header.symbolPeriod / sps
-        ).toInt()
+        // Period search increments by 0.2 samples; floating-point accumulation
+        // can represent an exact integer period as 31.999999999999996. Snap only
+        // those numerical near-integers, then floor like the sender-side resampler.
+        val nearestIntegerPeriod = kotlin.math.round(header.symbolPeriod)
+        val stablePeriod = if (
+            kotlin.math.abs(header.symbolPeriod - nearestIntegerPeriod) < 1e-6
+        ) nearestIntegerPeriod else header.symbolPeriod
+        val estimatedSamples = symbols * stablePeriod + 96.0 * stablePeriod / sps
+        return kotlin.math.floor(estimatedSamples + 1e-9).toInt()
     }
 
     private fun frameSymbolCount(payloadLength: Int): Int =

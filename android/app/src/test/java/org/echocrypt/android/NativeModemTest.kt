@@ -109,7 +109,7 @@ class NativeModemTest {
         val first = NativeModem.encode(firstPayload)
         val second = NativeModem.encode(secondPayload)
         val stream = FloatArray(16) + first.samples + second.samples
-        val receiver = org.echocrypt.android.protocol.NativeStreamReceiver()
+        val receiver = org.echocrypt.android.protocol.NativeStreamReceiver(symbolRatesProvider = { setOf(200) })
         val received = ArrayList<org.echocrypt.android.protocol.NativeStreamReceiver.ReceivedFrame>()
 
         var cursor = 0
@@ -135,7 +135,7 @@ class NativeModemTest {
         val frame = NativeModem.encode(payload)
         val prefix = FloatArray(19) { 0f }
         val stream = prefix + frame.samples
-        val receiver = org.echocrypt.android.protocol.NativeStreamReceiver(candidateStride = 8)
+        val receiver = org.echocrypt.android.protocol.NativeStreamReceiver(candidateStride = 8, symbolRatesProvider = { setOf(200) })
         val received = receiver.push(stream)
 
         assertEquals(1, received.size)
@@ -157,7 +157,7 @@ class NativeModemTest {
                 if (left + 1 >= frame.samples.size) frame.samples.last()
                 else (frame.samples[left] * (1.0 - fraction) + frame.samples[left + 1] * fraction).toFloat()
             }
-            val receiver = org.echocrypt.android.protocol.NativeStreamReceiver(candidateStride = 1)
+            val receiver = org.echocrypt.android.protocol.NativeStreamReceiver(candidateStride = 1, symbolRatesProvider = { setOf(200) })
             val received = receiver.push(drifted)
             assertEquals("period=$period", 1, received.size)
             assertTrue("period=$period", received.single().payload.contentEquals(payload))
@@ -168,7 +168,7 @@ class NativeModemTest {
     fun streamReceiverWaitsForIncompleteFrameInsteadOfDiscardingItsSync() {
         val payload = "INCREMENTAL RECEIVE".toByteArray(Charsets.UTF_8)
         val frame = NativeModem.encode(payload)
-        val receiver = org.echocrypt.android.protocol.NativeStreamReceiver(candidateStride = 1)
+        val receiver = org.echocrypt.android.protocol.NativeStreamReceiver(candidateStride = 1, symbolRatesProvider = { setOf(200) })
         val split = frame.samples.size / 2
 
         assertTrue(receiver.push(frame.samples.copyOfRange(0, split)).isEmpty())
@@ -190,12 +190,12 @@ class NativeModemTest {
     }
 
     @Test
-    fun streamReceiverAutoDetectsFastAndLegacyBaudRates() {
+    fun streamReceiverAcquiresEachConfiguredBaudRate() {
         val payload = "AUTO RATE ACQUISITION".toByteArray(Charsets.UTF_8)
         for (rate in listOf(200, 400, 800, 1_200, 1_500)) {
             val frame = NativeModem.encode(payload, rate)
             val prefix = FloatArray(19) { 0f }
-            val receiver = org.echocrypt.android.protocol.NativeStreamReceiver(candidateStride = 8)
+            val receiver = org.echocrypt.android.protocol.NativeStreamReceiver(candidateStride = 8, symbolRatesProvider = { setOf(rate) })
             val decoded = receiver.push(prefix + frame.samples).single()
             assertTrue("payload mismatch at $rate baud", decoded.payload.contentEquals(payload))
             assertEquals(rate, decoded.symbolRate)

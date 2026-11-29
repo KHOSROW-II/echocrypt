@@ -326,14 +326,14 @@ class MainActivity : ComponentActivity() {
                             if (audioGeneration.get() != generation) return@execute
                             val processingStarted = System.nanoTime()
 
-                            if (decoderGeneration != generation) {
+                            val isNewGeneration = decoderGeneration != generation
+                            if (isNewGeneration) {
                                 streamReceiver.reset()
                                 sequenceGuard.reset()
                                 decoderGeneration = generation
                                 if (sequence != 1L) {
                                     // The queue may have evicted the first PCM task before
                                     // the worker received any sequence baseline.
-                                    sequenceGuard.requiresReset(sequence)
                                     AppEventLog.record(
                                         "AUDIO_RX_INITIAL_CHUNKS_DROPPED",
                                         "firstAcceptedSequence=" + sequence +
@@ -341,7 +341,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                 }
                             }
-                            if (sequenceGuard.requiresReset(sequence)) {
+                            if (!isNewGeneration && sequenceGuard.requiresReset(sequence)) {
                                 streamReceiver.reset()
                                 val now = android.os.SystemClock.elapsedRealtime()
                                 if (now - lastRxOverrunLogMs >= 1_000L) {

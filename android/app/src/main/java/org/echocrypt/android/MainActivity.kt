@@ -56,9 +56,34 @@ class MainActivity : ComponentActivity() {
     private val engine = AndroidAudioEngine()
     @Volatile private var duplexSession: DuplexAudioSession? = null
     private val executor = Executors.newSingleThreadExecutor()
-    private val receiveExecutor = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
-        ArrayBlockingQueue(64), ThreadPoolExecutor.AbortPolicy())
-    private val streamReceiver = NativeStreamReceiver()
+    private val receiveDroppedChunks = AtomicLong(0L)
+    // Only a few recent PCM chunks are useful. Drop the oldest queued chunk rather
+    // than letting stale audio accumulate for >1 second under decoder pressure.
+    private val receiveExecutor = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(4),
+        java.util.concurrent.RejectedExecutionHandler { task, pool ->
+            if (pool.isShutdown) {
+                receiveDroppedChunks.incrementAndGet()
+            } else {
+                if (pool.queue.poll() != null) receiveDroppedChunks.incrementAndGet()
+                if (!pool.isShutdown && !pool.queue.offer(task)) receiveDroppedChunks.incrementAndGet()
+            }
+        }
+    )
+    private val streamReceiver = NativeStreamReceiver(symbolRatesProvider = {
+        val configured = mutableSetOf<Int>()
+        if (::settingsStore.isInitialized) configured.add(settingsStore.load().broadcastSymbolRate)
+        if (::directTransport.isInitialized) configured.add(directTransport.receiveSymbolRate)
+        if (configured.isEmpty()) setOf(800) else configured
+    })
+    // These fields are owned by the single receive worker.
+    private var decoderGeneration = -1L
+    private var rxStatsWindowStartMs = 0L
+    private var rxStatsChunks = 0L
+    private var rxStatsTotalMs = 0L
+    private var rxStatsMaxMs = 0L
+    private var rxStatsLastDrops = 0L
+    private var lastRxOverrunLogMs = 0L
     private val chunkSequence = AtomicLong(0L)
     private val sequenceGuard = PcmChunkSequenceGuard()
     private val audioGeneration = AtomicLong(0L)
@@ -281,30 +306,90 @@ class MainActivity : ComponentActivity() {
             val hasPermission = {
                 ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
             }
-            val onCapturedPcm: (FloatArray) -> Unit = { pcm ->
-                val sequence = chunkSequence.incrementAndGet()
-                try {
-                    receiveExecutor.execute {
-                        if (sequenceGuard.requiresReset(sequence)) {
-                            streamReceiver.reset()
-                            AppEventLog.record("AUDIO_RX_OVERRUN", "pcmSequence=" + sequence)
-                            runOnUiThread { receiveError = "Audio processing fell behind; decoder reacquired after dropped PCM." }
-                        }
-                        val frames = streamReceiver.push(pcm)
-                        if (frames.isNotEmpty()) {
-                            frames.forEach { frame ->
-                                directTransport.onIncomingPayload(frame.payload)
-                                broadcastTransport.onIncomingPayload(frame.payload)
+            val onCapturedPcm: (Long, FloatArray) -> Unit = { generation, pcm ->
+                if (audioGeneration.get() == generation) {
+                    val sequence = chunkSequence.incrementAndGet()
+                    try {
+                        receiveExecutor.execute {
+                            if (audioGeneration.get() != generation) return@execute
+                            val processingStarted = System.nanoTime()
+
+                            if (decoderGeneration != generation) {
+                                streamReceiver.reset()
+                                sequenceGuard.reset()
+                                decoderGeneration = generation
                             }
-                            runOnUiThread {
-                                receivedCount += frames.size
-                                lastReceived = frames.joinToString(" · ") { frame -> "ECF3 payload · ${frame.payload.size} bytes" }
+                            if (sequenceGuard.requiresReset(sequence)) {
+                                streamReceiver.reset()
+                                val now = android.os.SystemClock.elapsedRealtime()
+                                if (now - lastRxOverrunLogMs >= 1_000L) {
+                                    AppEventLog.record(
+                                        "AUDIO_RX_OVERRUN",
+                                        "pcmSequence=" + sequence +
+                                            " queueDepth=" + receiveExecutor.queue.size +
+                                            " dropped=" + receiveDroppedChunks.get()
+                                    )
+                                    runOnUiThread {
+                                        receiveError = "Audio processing dropped PCM; decoder resynchronized."
+                                    }
+                                    lastRxOverrunLogMs = now
+                                }
+                            }
+
+                            val frames = streamReceiver.push(pcm)
+                            if (frames.isNotEmpty()) {
+                                frames.forEach { frame ->
+                                    directTransport.onIncomingPayload(frame.payload)
+                                    broadcastTransport.onIncomingPayload(frame.payload)
+                                }
+                                runOnUiThread {
+                                    receivedCount += frames.size
+                                    lastReceived = frames.joinToString(" · ") { frame ->
+                                        "ECF3 " + frame.symbolRate + " baud · " + frame.payload.size + " bytes"
+                                    }
+                                }
+                            }
+
+                            val processMs = ((System.nanoTime() - processingStarted) / 1_000_000L).coerceAtLeast(0L)
+                            rxStatsChunks++
+                            rxStatsTotalMs += processMs
+                            rxStatsMaxMs = maxOf(rxStatsMaxMs, processMs)
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (rxStatsWindowStartMs == 0L) {
+                                rxStatsWindowStartMs = now
+                                rxStatsLastDrops = receiveDroppedChunks.get()
+                            } else if (now - rxStatsWindowStartMs >= 5_000L) {
+                                val droppedNow = receiveDroppedChunks.get()
+                                val droppedWindow = droppedNow - rxStatsLastDrops
+                                val averageMs = if (rxStatsChunks == 0L) 0L else rxStatsTotalMs / rxStatsChunks
+                                AppEventLog.record(
+                                    "AUDIO_RX_PROCESSING_STATS",
+                                    "windowMs=" + (now - rxStatsWindowStartMs) +
+                                        " chunks=" + rxStatsChunks +
+                                        " avgMs=" + averageMs +
+                                        " maxMs=" + rxStatsMaxMs +
+                                        " queueDepth=" + receiveExecutor.queue.size +
+                                        " queueCapacity=4" +
+                                        " droppedChunks=" + droppedWindow +
+                                        " totalDropped=" + droppedNow +
+                                        " rates=" + streamReceiver.activeSymbolRates().joinToString(",")
+                                )
+                                if (droppedWindow > 0L) {
+                                    AppEventLog.record(
+                                        "AUDIO_RX_QUEUE_DROP",
+                                        "windowDropped=" + droppedWindow + " totalDropped=" + droppedNow
+                                    )
+                                }
+                                rxStatsWindowStartMs = now
+                                rxStatsChunks = 0L
+                                rxStatsTotalMs = 0L
+                                rxStatsMaxMs = 0L
+                                rxStatsLastDrops = droppedNow
                             }
                         }
+                    } catch (_: RejectedExecutionException) {
+                        receiveDroppedChunks.incrementAndGet()
                     }
-                } catch (_: RejectedExecutionException) {
-                    AppEventLog.record("AUDIO_RX_QUEUE_OVERFLOW")
-                    runOnUiThread { receiveError = "Receive processing overloaded; audio chunks were dropped. Waiting for resynchronization." }
                 }
             }
             val start = {
@@ -316,10 +401,7 @@ class MainActivity : ComponentActivity() {
                     chunkSequence.set(0L)
                     val generation = audioGeneration.incrementAndGet()
                     audioErrorGeneration.set(-1L)
-                    // The single-threaded receive executor drains old PCM before this reset.
-                    runCatching {
-                        receiveExecutor.execute { streamReceiver.reset(); sequenceGuard.reset() }
-                    }
+                    // Decoder state is reset by the receive worker on the first chunk of this generation.
                     executor.execute {
                         var candidate: DuplexAudioSession? = null
                         try {
@@ -332,7 +414,7 @@ class MainActivity : ComponentActivity() {
                                 "generation=" + generation + " preferredOutputRate=" + appSettings.preferredOutputSampleRate)
                             val session = DuplexAudioSession(
                                 onPcm = { pcm ->
-                                    if (audioGeneration.get() == generation) onCapturedPcm(pcm)
+                                    if (audioGeneration.get() == generation) onCapturedPcm(generation, pcm)
                                 },
                                 onError = { message ->
                                     if (audioGeneration.get() == generation &&
@@ -478,9 +560,7 @@ class MainActivity : ComponentActivity() {
                                     AppEventLog.record("AUDIO_DUPLEX_STOP_ERROR",
                                         failure.message ?: failure.javaClass.simpleName)
                                 }
-                                runCatching {
-                                    receiveExecutor.execute { streamReceiver.reset(); sequenceGuard.reset() }
-                                }
+                                // The next audio generation resets the decoder before consuming PCM.
                                 runOnUiThread {
                                     if (audioGeneration.get() == generation && !isFinishing) {
                                         audioTransition = false

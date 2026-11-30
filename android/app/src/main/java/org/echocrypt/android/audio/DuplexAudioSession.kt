@@ -82,11 +82,15 @@ class DuplexAudioSession(
             // Publish input immediately so any later setup failure is cleaned up by stop().
             recorder = input
 
+            // Keep capture's VOICE_COMMUNICATION source independent from playback routing.
+            // VOICE_COMMUNICATION output is commonly routed to the quiet earpiece;
+            // acoustic modem playback must use the media route (main speaker by default).
+            // Android still automatically routes media to connected wired/Bluetooth devices.
             val opened = AudioOutputFactory.open(
                 preferredSampleRate = settings.preferredOutputSampleRate,
                 requestedBufferFrames = CHUNK_SAMPLES * 4,
-                usage = AudioAttributes.USAGE_VOICE_COMMUNICATION,
-                contentType = AudioAttributes.CONTENT_TYPE_SPEECH
+                usage = AudioAttributes.USAGE_MEDIA,
+                contentType = AudioAttributes.CONTENT_TYPE_MUSIC
             )
             openedOutput = opened
             val output = opened.track
